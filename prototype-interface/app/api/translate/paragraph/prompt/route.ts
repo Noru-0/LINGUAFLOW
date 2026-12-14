@@ -64,11 +64,14 @@ export async function GET(request: Request) {
       createdAt: p.createdAt,
     }))
 
-    return NextResponse.json({
-      paragraphs: formatted,
-      completedParagraphIds,
-      count: formatted.length,
-    })
+    return NextResponse.json(
+      {
+        paragraphs: formatted,
+        completedParagraphIds,
+        count: formatted.length,
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    )
   } catch (error) {
     console.error('Fetch translation paragraph prompts error:', error)
     return NextResponse.json({ error: 'Failed to fetch paragraph prompts' }, { status: 500 })

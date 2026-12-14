@@ -56,11 +56,14 @@ export async function GET(request: Request) {
       difficulty: p.difficulty,
     }))
 
-    return NextResponse.json({
-      prompts: formattedPrompts,
-      completedPromptIds,
-      count: formattedPrompts.length,
-    })
+    return NextResponse.json(
+      {
+        prompts: formattedPrompts,
+        completedPromptIds,
+        count: formattedPrompts.length,
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    )
   } catch (error) {
     console.error('Fetch translation prompts error:', error)
     return NextResponse.json({ error: 'Failed to fetch prompts' }, { status: 500 })

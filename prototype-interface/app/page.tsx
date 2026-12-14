@@ -192,6 +192,8 @@ function Dashboard({ setView, user }: { setView: (view: View) => void; user: any
   const [loading, setLoading] = useState(!cachedDashboardMetrics)
   const [activityPeriod, setActivityPeriod] = useState('12m')
   const [heatTooltip, setHeatTooltip] = useState<{ x: number; y: number; text: string } | null>(null)
+  const [selectedMemoryGroup, setSelectedMemoryGroup] = useState<'mastered' | 'reviewing' | 'learning' | 'new' | null>(null)
+  const [memorySearch, setMemorySearch] = useState('')
 
   useEffect(() => {
     fetch('/api/analytics/overview')
@@ -393,60 +395,164 @@ function Dashboard({ setView, user }: { setView: (view: View) => void; user: any
         <section className="panel memory-status-panel">
           <p className="eyebrow" style={{ marginBottom: '6px' }}>MEMORY OVERVIEW</p>
           <div className="memory-status-list">
-            <div className="memory-status-item">
-              <div className="memory-status-badge badge-mastered">
-                <Sparkles size={14} />
-              </div>
-              <div className="memory-status-info">
-                <div className="memory-status-title-row">
-                  <b>Mastered</b>
-                  <span className="memory-count green">{loading ? '...' : (metrics?.memoryStatus?.mastered ?? 0)}</span>
+            {(
+              [
+                {
+                  key: 'mastered',
+                  label: 'Mastered',
+                  desc: 'Half-life ≥ 30 ngày (Đã nhớ sâu)',
+                  badgeClass: 'badge-mastered',
+                  countClass: 'green',
+                  icon: <Sparkles size={14} />,
+                  count: metrics?.memoryStatus?.mastered ?? 0,
+                },
+                {
+                  key: 'reviewing',
+                  label: 'Reviewing',
+                  desc: 'Half-life ≥ 2 ngày (Đang ôn tập)',
+                  badgeClass: 'badge-reviewing',
+                  countClass: 'blue',
+                  icon: <RefreshCw size={14} />,
+                  count: metrics?.memoryStatus?.reviewing ?? 0,
+                },
+                {
+                  key: 'learning',
+                  label: 'Learning',
+                  desc: 'Mới luyện tập (Ghi nhớ ban đầu)',
+                  badgeClass: 'badge-learning',
+                  countClass: 'orange',
+                  icon: <Zap size={14} />,
+                  count: metrics?.memoryStatus?.learning ?? 0,
+                },
+                {
+                  key: 'new',
+                  label: 'New',
+                  desc: 'Trong kho (Chưa từng học)',
+                  badgeClass: 'badge-new',
+                  countClass: 'gray',
+                  icon: <BookOpen size={14} />,
+                  count: metrics?.memoryStatus?.new ?? 0,
+                },
+              ] as const
+            ).map((group) => (
+              <div
+                key={group.key}
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  setMemorySearch('')
+                  setSelectedMemoryGroup(group.key)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setMemorySearch('')
+                    setSelectedMemoryGroup(group.key)
+                  }
+                }}
+                className="memory-status-item cursor-pointer transition-all hover:opacity-90 active:scale-[0.99]"
+                title={`Xem danh sách từ ${group.label}`}
+              >
+                <div className={`memory-status-badge ${group.badgeClass}`}>
+                  {group.icon}
                 </div>
-                <small>Half-life ≥ 30 ngày (Đã nhớ sâu)</small>
-              </div>
-            </div>
-
-            <div className="memory-status-item">
-              <div className="memory-status-badge badge-reviewing">
-                <RefreshCw size={14} />
-              </div>
-              <div className="memory-status-info">
-                <div className="memory-status-title-row">
-                  <b>Reviewing</b>
-                  <span className="memory-count blue">{loading ? '...' : (metrics?.memoryStatus?.reviewing ?? 0)}</span>
+                <div className="memory-status-info">
+                  <div className="memory-status-title-row">
+                    <b>{group.label}</b>
+                    <span className={`memory-count ${group.countClass}`}>{loading ? '...' : group.count}</span>
+                  </div>
+                  <small>{group.desc}</small>
                 </div>
-                <small>Half-life ≥ 2 ngày (Đang ôn tập)</small>
               </div>
-            </div>
-
-            <div className="memory-status-item">
-              <div className="memory-status-badge badge-learning">
-                <Zap size={14} />
-              </div>
-              <div className="memory-status-info">
-                <div className="memory-status-title-row">
-                  <b>Learning</b>
-                  <span className="memory-count orange">{loading ? '...' : (metrics?.memoryStatus?.learning ?? 0)}</span>
-                </div>
-                <small>Mới luyện tập (Ghi nhớ ban đầu)</small>
-              </div>
-            </div>
-
-            <div className="memory-status-item">
-              <div className="memory-status-badge badge-new">
-                <BookOpen size={14} />
-              </div>
-              <div className="memory-status-info">
-                <div className="memory-status-title-row">
-                  <b>New</b>
-                  <span className="memory-count gray">{loading ? '...' : (metrics?.memoryStatus?.new ?? 0)}</span>
-                </div>
-                <small>Trong kho (Chưa từng học)</small>
-              </div>
-            </div>
+            ))}
           </div>
         </section>
       </div>
+
+      {selectedMemoryGroup && (() => {
+        const groupMeta: Record<'mastered' | 'reviewing' | 'learning' | 'new', { label: string; color: string }> = {
+          mastered: { label: 'Mastered', color: 'text-emerald-600 dark:text-emerald-400' },
+          reviewing: { label: 'Reviewing', color: 'text-sky-600 dark:text-sky-400' },
+          learning: { label: 'Learning', color: 'text-amber-600 dark:text-amber-400' },
+          new: { label: 'New', color: 'text-slate-600 dark:text-slate-300' },
+        }
+        const meta = groupMeta[selectedMemoryGroup]
+        const rawWords: { id: string; term: string; meaning: string; pos?: string | null }[] =
+          metrics?.memoryCards?.[selectedMemoryGroup] || []
+        const q = memorySearch.trim().toLowerCase()
+        const filteredWords = q
+          ? rawWords.filter(
+              (w) =>
+                w.term?.toLowerCase().includes(q) ||
+                w.meaning?.toLowerCase().includes(q)
+            )
+          : rawWords
+
+        return (
+          <div
+            className="fixed inset-0 z-[9999] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setSelectedMemoryGroup(null)}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/70 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <h3 className={`font-bold text-sm ${meta.color}`}>{meta.label}</h3>
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 font-semibold">
+                    {rawWords.length} từ
+                  </span>
+                </div>
+                <button
+                  onClick={() => setSelectedMemoryGroup(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label="Đóng"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {rawWords.length > 8 && (
+                <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800/80">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={memorySearch}
+                      onChange={(e) => setMemorySearch(e.target.value)}
+                      placeholder="Lọc nhanh từ vựng..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 px-4 py-1">
+                {filteredWords.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-8">
+                    {rawWords.length === 0 ? 'Chưa có từ vựng nào trong nhóm này.' : 'Không tìm thấy từ phù hợp.'}
+                  </p>
+                ) : (
+                  filteredWords.map((w) => (
+                    <div key={w.id} className="py-2.5 flex items-baseline justify-between gap-3 text-xs">
+                      <div className="font-semibold text-slate-800 dark:text-slate-100 shrink-0">
+                        {w.term}
+                        {w.pos && (
+                          <span className="ml-1.5 text-[10px] font-normal text-slate-400">({w.pos})</span>
+                        )}
+                      </div>
+                      <span className="text-slate-500 dark:text-slate-400 text-right truncate">
+                        {w.meaning}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }
@@ -2204,7 +2310,7 @@ function Translate({ setView }: { setView: (view: View) => void }) {
 
   useEffect(() => {
     // Fetch sentence prompts
-    fetch('/api/translate/prompt')
+    fetch('/api/translate/prompt', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data) => {
         const fetchedPrompts = data.prompts || []
@@ -2228,7 +2334,7 @@ function Translate({ setView }: { setView: (view: View) => void }) {
       .catch(() => setLoadingSentence(false))
 
     // Fetch paragraph prompts
-    fetch('/api/translate/paragraph/prompt')
+    fetch('/api/translate/paragraph/prompt', { cache: 'no-store' })
       .then((res) => res.json())
       .then((data) => {
         const fetchedParagraphs = data.paragraphs || []
@@ -2279,13 +2385,15 @@ function Translate({ setView }: { setView: (view: View) => void }) {
   const currentPrompt = useMemo(() => {
     if (activePromptId) {
       const found = matchingPrompts.find((p) => p.id === activePromptId)
-      if (found) return found
+      if (found && (!completedPromptIds.has(found.id) || evaluation !== null)) {
+        return found
+      }
     }
     if (uncompletedPrompts.length > 0) {
       return uncompletedPrompts[0]
     }
     return null
-  }, [activePromptId, matchingPrompts, uncompletedPrompts])
+  }, [activePromptId, matchingPrompts, uncompletedPrompts, completedPromptIds, evaluation])
 
   const currentSentenceIndex = currentPrompt
     ? matchingPrompts.findIndex((p) => p.id === currentPrompt.id)
@@ -2309,28 +2417,34 @@ function Translate({ setView }: { setView: (view: View) => void }) {
   const currentParagraph = useMemo(() => {
     if (activeParagraphId) {
       const found = matchingParagraphs.find((p) => p.id === activeParagraphId)
-      if (found) return found
+      if (found && (!completedParagraphIds.has(found.id) || paragraphEvaluation !== null)) {
+        return found
+      }
     }
     if (uncompletedParagraphs.length > 0) {
       return uncompletedParagraphs[0]
     }
     return null
-  }, [activeParagraphId, matchingParagraphs, uncompletedParagraphs])
+  }, [activeParagraphId, matchingParagraphs, uncompletedParagraphs, completedParagraphIds, paragraphEvaluation])
 
   const currentParagraphIndex = currentParagraph
     ? matchingParagraphs.findIndex((p) => p.id === currentParagraph.id)
     : -1
 
-  // Sync active IDs on load or filter change
+  // Sync active IDs on load, filter change, or when active item is already completed without feedback open
   useEffect(() => {
-    if (!activePromptId && currentPrompt?.id) {
+    if (currentPrompt?.id && currentPrompt.id !== activePromptId) {
       setActivePromptId(currentPrompt.id)
+    } else if (!currentPrompt && activePromptId !== null) {
+      setActivePromptId(null)
     }
   }, [currentPrompt, activePromptId])
 
   useEffect(() => {
-    if (!activeParagraphId && currentParagraph?.id) {
+    if (currentParagraph?.id && currentParagraph.id !== activeParagraphId) {
       setActiveParagraphId(currentParagraph.id)
+    } else if (!currentParagraph && activeParagraphId !== null) {
+      setActiveParagraphId(null)
     }
   }, [currentParagraph, activeParagraphId])
 
@@ -2402,9 +2516,12 @@ function Translate({ setView }: { setView: (view: View) => void }) {
     setSentenceRetryCount(0)
     setSentenceRewriteInput('')
 
-    if (uncompletedPrompts.length <= 1) return
+    if (uncompletedPrompts.length === 0) {
+      setActivePromptId(null)
+      return
+    }
     const currIdx = uncompletedPrompts.findIndex((p) => p.id === currentPrompt?.id)
-    const nextIdx = currIdx >= 0 && currIdx + 1 < uncompletedPrompts.length ? currIdx + 1 : 0
+    const nextIdx = currIdx >= 0 ? (currIdx + 1) % uncompletedPrompts.length : 0
     if (uncompletedPrompts[nextIdx]) {
       setActivePromptId(uncompletedPrompts[nextIdx].id)
     }
@@ -2499,9 +2616,12 @@ function Translate({ setView }: { setView: (view: View) => void }) {
     setParagraphRetryCount(0)
     setParagraphRewriteInput('')
 
-    if (uncompletedParagraphs.length <= 1) return
+    if (uncompletedParagraphs.length === 0) {
+      setActiveParagraphId(null)
+      return
+    }
     const currIdx = uncompletedParagraphs.findIndex((p) => p.id === currentParagraph?.id)
-    const nextIdx = currIdx >= 0 && currIdx + 1 < uncompletedParagraphs.length ? currIdx + 1 : 0
+    const nextIdx = currIdx >= 0 ? (currIdx + 1) % uncompletedParagraphs.length : 0
     if (uncompletedParagraphs[nextIdx]) {
       setActiveParagraphId(uncompletedParagraphs[nextIdx].id)
     }
@@ -2631,6 +2751,7 @@ function Translate({ setView }: { setView: (view: View) => void }) {
             setActiveTab('paragraph')
             setParagraphIndex(0)
             setParagraphEvaluation(null)
+            setActiveParagraphId(null)
           }}
           className={`mode-switcher-tab ${activeTab === 'paragraph' ? 'active' : ''}`}
         >
@@ -2642,6 +2763,7 @@ function Translate({ setView }: { setView: (view: View) => void }) {
             setActiveTab('sentence')
             setPromptIndex(0)
             setEvaluation(null)
+            setActivePromptId(null)
           }}
           className={`mode-switcher-tab ${activeTab === 'sentence' ? 'active' : ''}`}
         >

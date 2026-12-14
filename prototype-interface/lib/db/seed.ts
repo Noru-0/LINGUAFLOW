@@ -11,7 +11,7 @@ import { ALL_TAXONOMY_TOPICS } from './initial_topics'
 export const sampleParagraphs = initial100Paragraphs
 export const sampleSentences = initial500Sentences
 
-let isSeededInMemory = false
+const globalForSeed = globalThis as unknown as { __lfSeeded?: boolean }
 
 async function ensureTopicsSeeded(targetDb: any) {
   try {
@@ -49,14 +49,14 @@ async function ensureTopicsSeeded(targetDb: any) {
 }
 
 export async function seedDatabase() {
-  if (isSeededInMemory) return { status: 'already_seeded' }
+  if (globalForSeed.__lfSeeded) return { status: 'already_seeded' }
   let activeDb = db
 
   try {
     const existingUsers = await activeDb.select({ id: users.id }).from(users).limit(1)
     if (existingUsers.length > 0) {
       await ensureTopicsSeeded(activeDb)
-      isSeededInMemory = true
+      globalForSeed.__lfSeeded = true
       return { status: 'already_seeded' }
     }
   } catch (err: any) {

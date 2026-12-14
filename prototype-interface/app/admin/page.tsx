@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   Users,
@@ -48,9 +48,18 @@ export default function AdminDashboardPage() {
   const [userList, setUserList] = useState<any[]>([])
   const [collocList, setCollocList] = useState<any[]>([])
   const [speakingList, setSpeakingList] = useState<any[]>([])
-  const [loading, setLoading] = useState<boolean>(true)
+  const [loading, setLoading] = useState<boolean>(false)
+  const [loadError, setLoadError] = useState<string>('')
   const [searchQuery, setSearchQuery] = useState<string>('')
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('')
   const [toastMessage, setToastMessage] = useState<string>('')
+
+  // Lazy-load & pagination states
+  const [loadedTabs, setLoadedTabs] = useState<Record<string, boolean>>({})
+  const [collocPage, setCollocPage] = useState<number>(1)
+  const [collocTotalPages, setCollocTotalPages] = useState<number>(1)
+  const [collocTotal, setCollocTotal] = useState<number>(0)
+  const activeAbortRef = useRef<AbortController | null>(null)
 
   // User Progress Modal State
   const [selectedUserProgress, setSelectedUserProgress] = useState<any>(null)
@@ -125,36 +134,122 @@ export default function AdminDashboardPage() {
     setTimeout(() => setToastMessage(''), 3500)
   }
 
-  // Fetch admin stats and data
-  const fetchAdminData = async () => {
-    setLoading(true)
-    try {
-      const [resStats, resUsers, resColloc, resSpeaking] = await Promise.all([
-        fetch('/api/admin/stats').then((r) => r.json()),
-        fetch('/api/admin/users').then((r) => r.json()),
-        fetch('/api/admin/collocations').then((r) => r.json()),
-        fetch('/api/admin/speaking').then((r) => r.json()),
-      ])
-
-      if (resStats.success) {
-        setStats(resStats.stats)
-        setRecentUsers(resStats.recentUsers || [])
-      }
-      if (resUsers.success) setUserList(resUsers.users || [])
-      if (resColloc.success) setCollocList(resColloc.collocations || [])
-      if (resSpeaking.success) setSpeakingList(resSpeaking.prompts || [])
-    } catch (err) {
-      console.error(err)
-    } finally {
-      setLoading(false)
-    }
-  }
-
+  // Debounce search input for server-side filtering
   useEffect(() => {
-    if (isAdminAuthorized) {
-      fetchAdminData()
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim())
+      setCollocPage(1)
+    }, 300)
+    return () => clearTimeout(timer)
+  }, [searchQuery])
+
+  // Helper: fetch JSON with timeout to prevent hanging in pending state
+  const fetchJsonWithTimeout = useCallback(async (url: string, signal?: AbortSignal, timeoutMs = 15000) => {
+    const timeoutController = new AbortController()
+    const timer = setTimeout(() => timeoutController.abort(), timeoutMs)
+    const onOuterAbort = () => timeoutController.abort()
+    signal?.addEventListener('abort', onOuterAbort)
+    try {
+      const res = await fetch(url, { signal: timeoutController.signal })
+      return await res.json()
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onOuterAbort)
     }
-  }, [isAdminAuthorized])
+  }, [])
+
+  // Fetch data for a specific tab only (avoids 4-way concurrent DB pool burst)
+  const fetchTabData = useCallback(
+    async (
+      tab: 'overview' | 'users' | 'collocations' | 'speaking' | 'system',
+      opts?: { page?: number; search?: string }
+    ) => {
+      if (tab === 'system') return
+
+      activeAbortRef.current?.abort()
+      const controller = new AbortController()
+      activeAbortRef.current = controller
+
+      setLoading(true)
+      setLoadError('')
+      try {
+        if (tab === 'overview') {
+          const resStats = await fetchJsonWithTimeout('/api/admin/stats', controller.signal)
+          if (resStats.success) {
+            setStats(resStats.stats)
+            setRecentUsers(resStats.recentUsers || [])
+            setLoadedTabs((prev) => ({ ...prev, overview: true }))
+          } else {
+            setLoadError(resStats.error || 'Không thể tải thống kê hệ thống.')
+          }
+        } else if (tab === 'users') {
+          const q = opts?.search ?? debouncedSearch
+          const params = new URLSearchParams({ limit: '100' })
+          if (q) params.set('search', q)
+          const resUsers = await fetchJsonWithTimeout(`/api/admin/users?${params.toString()}`, controller.signal)
+          if (resUsers.success) {
+            setUserList(resUsers.users || [])
+            setLoadedTabs((prev) => ({ ...prev, users: true }))
+          } else {
+            setLoadError(resUsers.error || 'Không thể tải danh sách người dùng.')
+          }
+        } else if (tab === 'collocations') {
+          const page = opts?.page ?? collocPage
+          const q = opts?.search ?? debouncedSearch
+          const params = new URLSearchParams({ page: String(page), limit: '50' })
+          if (q) params.set('search', q)
+          const resColloc = await fetchJsonWithTimeout(`/api/admin/collocations?${params.toString()}`, controller.signal)
+          if (resColloc.success) {
+            setCollocList(resColloc.collocations || [])
+            setCollocTotal(resColloc.total ?? (resColloc.collocations?.length || 0))
+            setCollocTotalPages(resColloc.totalPages ?? 1)
+            setLoadedTabs((prev) => ({ ...prev, collocations: true }))
+          } else {
+            setLoadError(resColloc.error || 'Không thể tải danh sách Collocations.')
+          }
+        } else if (tab === 'speaking') {
+          const q = opts?.search ?? debouncedSearch
+          const params = new URLSearchParams({ limit: '50' })
+          if (q) params.set('search', q)
+          const resSpeaking = await fetchJsonWithTimeout(`/api/admin/speaking?${params.toString()}`, controller.signal)
+          if (resSpeaking.success) {
+            setSpeakingList(resSpeaking.prompts || [])
+            setLoadedTabs((prev) => ({ ...prev, speaking: true }))
+          } else {
+            setLoadError(resSpeaking.error || 'Không thể tải danh sách Speaking.')
+          }
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error(err)
+          setLoadError('Kết nối máy chủ bị chậm hoặc gián đoạn. Vui lòng thử lại.')
+        }
+      } finally {
+        if (activeAbortRef.current === controller) {
+          setLoading(false)
+        }
+      }
+    },
+    [collocPage, debouncedSearch, fetchJsonWithTimeout]
+  )
+
+  const refreshActiveTab = useCallback(() => {
+    fetchTabData(activeTab)
+  }, [activeTab, fetchTabData])
+
+  // Lazy-load active tab when authorized, tab changes, or search/page changes
+  useEffect(() => {
+    if (!isAdminAuthorized) return
+    if (activeTab === 'overview' && !loadedTabs.overview) {
+      fetchTabData('overview')
+    } else if (activeTab === 'users') {
+      fetchTabData('users', { search: debouncedSearch })
+    } else if (activeTab === 'collocations') {
+      fetchTabData('collocations', { page: collocPage, search: debouncedSearch })
+    } else if (activeTab === 'speaking') {
+      fetchTabData('speaking', { search: debouncedSearch })
+    }
+  }, [isAdminAuthorized, activeTab, collocPage, debouncedSearch, loadedTabs.overview, fetchTabData])
 
   // Inspect User Learning Progress
   const handleInspectUserProgress = async (userId: string) => {
@@ -186,7 +281,7 @@ export default function AdminDashboardPage() {
       const data = await res.json()
       if (data.success) {
         showToast(data.message)
-        fetchAdminData()
+        fetchTabData('users')
         if (selectedUserProgress && selectedUserProgress.user.id === userId) {
           setSelectedUserProgress({
             ...selectedUserProgress,
@@ -215,7 +310,8 @@ export default function AdminDashboardPage() {
         setNewUserName('')
         setNewUserEmail('')
         setNewUserPassword('')
-        fetchAdminData()
+        setLoadedTabs((prev) => ({ ...prev, overview: false }))
+        fetchTabData('users')
       } else {
         alert(data.error || 'Có lỗi xảy ra!')
       }
@@ -231,7 +327,8 @@ export default function AdminDashboardPage() {
       const data = await res.json()
       if (data.success) {
         showToast('Đã xóa người dùng thành công!')
-        fetchAdminData()
+        setLoadedTabs((prev) => ({ ...prev, overview: false }))
+        fetchTabData('users')
       }
     } catch {
       alert('Không thể xóa người dùng!')
@@ -263,7 +360,8 @@ export default function AdminDashboardPage() {
         setNewFullPhrase('')
         setNewMeaningVi('')
         setNewExampleSentence('')
-        fetchAdminData()
+        setLoadedTabs((prev) => ({ ...prev, overview: false }))
+        fetchTabData('collocations')
       }
     } catch {
       alert('Có lỗi xảy ra!')
@@ -277,7 +375,8 @@ export default function AdminDashboardPage() {
       const data = await res.json()
       if (data.success) {
         showToast('Đã xóa Collocation!')
-        fetchAdminData()
+        setLoadedTabs((prev) => ({ ...prev, overview: false }))
+        fetchTabData('collocations')
       }
     } catch {
       alert('Lỗi khi xóa!')
@@ -304,7 +403,8 @@ export default function AdminDashboardPage() {
         setNewSpeakingTopic('')
         setNewSpeakingQuestion('')
         setNewSpeakingModelResponse('')
-        fetchAdminData()
+        setLoadedTabs((prev) => ({ ...prev, overview: false }))
+        fetchTabData('speaking')
       }
     } catch {
       alert('Lỗi khi thêm bài Speaking!')
@@ -318,7 +418,8 @@ export default function AdminDashboardPage() {
       const data = await res.json()
       if (data.success) {
         showToast('Đã xóa bài Speaking!')
-        fetchAdminData()
+        setLoadedTabs((prev) => ({ ...prev, overview: false }))
+        fetchTabData('speaking')
       }
     } catch {
       alert('Lỗi khi xóa!')
@@ -441,7 +542,7 @@ export default function AdminDashboardPage() {
           </div>
 
           <button
-            onClick={fetchAdminData}
+            onClick={refreshActiveTab}
             className="p-2 rounded-xl hover:bg-slate-200/50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors"
             title="Tải lại dữ liệu"
           >
@@ -521,6 +622,17 @@ export default function AdminDashboardPage() {
 
         {/* Content View Tab Panels */}
         <main className="flex-1 flex flex-col gap-6">
+          {loadError && (
+            <div className="bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 px-4 py-3 rounded-2xl flex items-center justify-between text-xs font-semibold">
+              <span>{loadError}</span>
+              <button
+                onClick={refreshActiveTab}
+                className="px-3 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-500 font-bold text-[11px] transition-colors"
+              >
+                Thử lại
+              </button>
+            </div>
+          )}
           {/* TAB 1: SYSTEM OVERVIEW */}
           {activeTab === 'overview' && (
             <div className="flex flex-col gap-6 animate-fade-in">
@@ -577,7 +689,7 @@ export default function AdminDashboardPage() {
                     onClick={() => setActiveTab('users')}
                     className="text-xs text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
                   >
-                    Xem danh sách chi tiết ({userList.length}) →
+                    Xem danh sách chi tiết ({stats?.totalUsers ?? userList.length}) →
                   </button>
                 </div>
 
@@ -744,6 +856,29 @@ export default function AdminDashboardPage() {
                     ))}
                   </tbody>
                 </table>
+                {collocTotalPages > 1 && (
+                  <div className="flex items-center justify-between px-4 py-3 border-t border-slate-200/60 dark:border-slate-800 text-xs text-slate-500">
+                    <span>
+                      Trang {collocPage} / {collocTotalPages} (Tổng {collocTotal} cụm từ)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        disabled={collocPage <= 1 || loading}
+                        onClick={() => setCollocPage((p) => Math.max(1, p - 1))}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 font-bold transition-colors"
+                      >
+                        Trước
+                      </button>
+                      <button
+                        disabled={collocPage >= collocTotalPages || loading}
+                        onClick={() => setCollocPage((p) => Math.min(collocTotalPages, p + 1))}
+                        className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 font-bold transition-colors"
+                      >
+                        Sau
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -830,6 +965,16 @@ export default function AdminDashboardPage() {
           )}
         </main>
       </div>
+
+      {/* MODAL: USER PROGRESS LOADING OVERLAY */}
+      {progressLoading && !selectedUserProgress && (
+        <div className="fixed inset-0 z-[99990] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-6 py-5 rounded-2xl shadow-2xl flex items-center gap-3 text-xs font-bold">
+            <RefreshCw size={18} className="animate-spin text-indigo-500" />
+            <span>Đang tải tiến trình học của người dùng...</span>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: USER PROGRESS MONITORING INSPECTOR */}
       {selectedUserProgress && (

@@ -1,45 +1,59 @@
 import { NextResponse } from 'next/server'
-import { db } from '@/lib/db'
-import { users, decks, cards, collocations, speakingPrompts, translationParagraphs, reviewLogs, speakingSubmissions, translationParagraphSubmissions } from '@/lib/db/schema'
-import { count, desc } from 'drizzle-orm'
+import { db, isPostgresDb } from '@/lib/db'
+import { users } from '@/lib/db/schema'
+import { desc, sql } from 'drizzle-orm'
 import { verifyAdminSession, unauthorizedAdminResponse } from '@/lib/auth/admin'
 
 export const dynamic = 'force-dynamic'
+
+async function fetchCountsInSingleQuery() {
+  const query = sql`
+    SELECT
+      (SELECT count(*) FROM users) AS total_users,
+      (SELECT count(*) FROM decks) AS total_decks,
+      (SELECT count(*) FROM cards) AS total_cards,
+      (SELECT count(*) FROM collocations) AS total_collocations,
+      (SELECT count(*) FROM speaking_prompts) AS total_speaking_prompts,
+      (SELECT count(*) FROM translation_paragraphs) AS total_paragraphs,
+      (SELECT count(*) FROM review_logs) AS total_review_logs,
+      (SELECT count(*) FROM speaking_submissions) AS total_speaking_submissions,
+      (SELECT count(*) FROM translation_paragraph_submissions) AS total_paragraph_submissions
+  `
+
+  const rows: any = isPostgresDb()
+    ? await db.execute(query)
+    : await db.all(query)
+
+  const row = Array.isArray(rows) ? rows[0] : rows?.rows?.[0] || {}
+  return {
+    totalUsers: Number(row?.total_users ?? 0),
+    totalDecks: Number(row?.total_decks ?? 0),
+    totalCards: Number(row?.total_cards ?? 0),
+    totalCollocations: Number(row?.total_collocations ?? 0),
+    totalSpeakingPrompts: Number(row?.total_speaking_prompts ?? 0),
+    totalParagraphs: Number(row?.total_paragraphs ?? 0),
+    totalReviewLogs: Number(row?.total_review_logs ?? 0),
+    totalSpeakingSubmissions: Number(row?.total_speaking_submissions ?? 0),
+    totalParagraphSubmissions: Number(row?.total_paragraph_submissions ?? 0),
+  }
+}
 
 export async function GET() {
   const { isAdmin } = await verifyAdminSession()
   if (!isAdmin) {
     return unauthorizedAdminResponse()
   }
-  try {
-    const [
-      usersCount,
-      decksCount,
-      cardsCount,
-      collocCount,
-      speakingCount,
-      paragraphsCount,
-      reviewsCount,
-      speakingSubCount,
-      paragraphSubCount,
-    ] = await Promise.all([
-      db.select({ value: count() }).from(users).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(decks).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(cards).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(collocations).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(speakingPrompts).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(translationParagraphs).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(reviewLogs).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(speakingSubmissions).then((res: any) => res[0]?.value || 0).catch(() => 0),
-      db.select({ value: count() }).from(translationParagraphSubmissions).then((res: any) => res[0]?.value || 0).catch(() => 0),
-    ])
 
-    // Recent Users
+  try {
+    // Run sequentially on a single warm connection (2 round-trips instead of 11 parallel pool-starving queries)
+    const stats = await fetchCountsInSingleQuery()
+
     const recentUsers = await db
       .select({
         id: users.id,
         name: users.name,
         email: users.email,
+        role: users.role,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -49,21 +63,11 @@ export async function GET() {
 
     return NextResponse.json({
       success: true,
-      stats: {
-        totalUsers: usersCount,
-        totalDecks: decksCount,
-        totalCards: cardsCount,
-        totalCollocations: collocCount,
-        totalSpeakingPrompts: speakingCount,
-        totalParagraphs: paragraphsCount,
-        totalReviewLogs: reviewsCount,
-        totalSpeakingSubmissions: speakingSubCount,
-        totalParagraphSubmissions: paragraphSubCount,
-      },
+      stats,
       recentUsers,
       systemHealth: {
-        database: 'Connected & Healthy',
-        aiService: 'Gemini 1.5 Pro Active',
+        database: isPostgresDb() ? 'Supabase PostgreSQL Connected' : 'SQLite Connected',
+        aiService: 'Gemini AI Active',
         storage: 'SQLite / PostgreSQL Dual Dialect',
         uptime: '99.9%',
       },

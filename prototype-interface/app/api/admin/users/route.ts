@@ -1,27 +1,44 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { users } from '@/lib/db/schema'
-import { eq, desc } from 'drizzle-orm'
+import { eq, desc, sql, or } from 'drizzle-orm'
 import bcrypt from 'bcryptjs'
-import { verifyAdminSession, unauthorizedAdminResponse } from '@/lib/auth/admin'
+import { verifyAdminSession, unauthorizedAdminResponse, invalidateAdminCache } from '@/lib/auth/admin'
 
 export const dynamic = 'force-dynamic'
 
-export async function GET() {
+export async function GET(req: Request) {
   const { isAdmin } = await verifyAdminSession()
   if (!isAdmin) return unauthorizedAdminResponse()
   try {
-    const userList = await db
+    const { searchParams } = new URL(req.url)
+    const search = (searchParams.get('search') || '').trim().toLowerCase()
+    const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '100', 10) || 100, 1), 500)
+    const page = Math.max(parseInt(searchParams.get('page') || '1', 10) || 1, 1)
+    const offset = (page - 1) * limit
+
+    const whereClause = search
+      ? or(
+          sql`LOWER(${users.name}) LIKE ${`%${search}%`}`,
+          sql`LOWER(${users.email}) LIKE ${`%${search}%`}`
+        )
+      : undefined
+
+    const baseQuery = db
       .select({
         id: users.id,
         name: users.name,
         email: users.email,
+        role: users.role,
         createdAt: users.createdAt,
       })
       .from(users)
-      .orderBy(desc(users.createdAt))
 
-    return NextResponse.json({ success: true, users: userList })
+    const userList = whereClause
+      ? await baseQuery.where(whereClause).orderBy(desc(users.createdAt)).limit(limit).offset(offset)
+      : await baseQuery.orderBy(desc(users.createdAt)).limit(limit).offset(offset)
+
+    return NextResponse.json({ success: true, users: userList, page, limit })
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 })
   }
@@ -67,6 +84,7 @@ export async function DELETE(req: Request) {
     }
 
     await db.delete(users).where(eq(users.id, id))
+    invalidateAdminCache(id)
 
     return NextResponse.json({ success: true, message: 'Đã xóa người dùng thành công!' })
   } catch (error: any) {

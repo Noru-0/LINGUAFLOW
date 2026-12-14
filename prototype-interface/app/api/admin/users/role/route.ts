@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { users } from '@/lib/db/schema'
 import { eq } from 'drizzle-orm'
-import { verifyAdminSession, unauthorizedAdminResponse } from '@/lib/auth/admin'
+import { verifyAdminSession, unauthorizedAdminResponse, invalidateAdminCache } from '@/lib/auth/admin'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,6 +21,7 @@ export async function POST(req: Request) {
     }
 
     await db.update(users).set({ role }).where(eq(users.id, userId))
+    invalidateAdminCache(userId)
 
     return NextResponse.json({
       success: true,

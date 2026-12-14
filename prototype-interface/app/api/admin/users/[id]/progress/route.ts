@@ -1,11 +1,8 @@
 import { NextResponse } from 'next/server'
-import { db } from '@/lib/db'
+import { db, isPostgresDb } from '@/lib/db'
 import {
   users,
   decks,
-  cards,
-  cardSrsStates,
-  cardDsrStates,
   reviewLogs,
   userStreaks,
   speakingSubmissions,
@@ -15,7 +12,7 @@ import {
   translationLogs,
   translationPrompts,
 } from '@/lib/db/schema'
-import { eq, desc, count } from 'drizzle-orm'
+import { eq, desc, sql } from 'drizzle-orm'
 import { verifyAdminSession, unauthorizedAdminResponse } from '@/lib/auth/admin'
 
 export const dynamic = 'force-dynamic'
@@ -29,56 +26,93 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   try {
     const { id: userId } = await params
 
-    // 1. Fetch User Profile
-    const foundUsers = await db.select().from(users).where(eq(users.id, userId)).limit(1)
+    // 1. Fetch User Profile (only needed columns, never passwordHash)
+    const foundUsers = await db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
     const user = foundUsers[0]
 
     if (!user) {
       return NextResponse.json({ success: false, error: 'Không tìm thấy người dùng!' }, { status: 404 })
     }
 
-    // 2. Fetch User Streak
-    const streakRow = await db.select().from(userStreaks).where(eq(userStreaks.userId, userId)).limit(1).catch(() => [])
+    // 2. Single aggregated SQL query for all counts & memory stages (avoids loading thousands of rows into JS)
+    const aggQuery = sql`
+      SELECT
+        (SELECT count(*) FROM decks WHERE user_id = ${userId}) AS total_decks,
+        (SELECT count(*) FROM card_srs_states WHERE user_id = ${userId}) AS srs_total,
+        (SELECT count(*) FROM card_srs_states WHERE user_id = ${userId} AND COALESCE(repetition, 0) = 0) AS srs_new,
+        (SELECT count(*) FROM card_srs_states WHERE user_id = ${userId} AND COALESCE(repetition, 0) > 0 AND COALESCE(interval, 0) < 2) AS srs_learning,
+        (SELECT count(*) FROM card_srs_states WHERE user_id = ${userId} AND COALESCE(repetition, 0) > 0 AND COALESCE(interval, 0) >= 2 AND COALESCE(interval, 0) < 30) AS srs_consolidating,
+        (SELECT count(*) FROM card_srs_states WHERE user_id = ${userId} AND COALESCE(repetition, 0) > 0 AND COALESCE(interval, 0) >= 30) AS srs_mastered,
+        (SELECT count(*) FROM review_logs WHERE user_id = ${userId}) AS total_card_reviews,
+        (SELECT count(*) FROM review_logs WHERE user_id = ${userId} AND rating >= 3) AS correct_card_reviews,
+        (SELECT count(*) FROM translation_logs WHERE user_id = ${userId}) AS total_sentence_logs,
+        (SELECT COALESCE(SUM(CASE WHEN is_correct THEN 1 ELSE 0 END), 0) FROM translation_logs WHERE user_id = ${userId}) AS correct_sentence_logs,
+        (SELECT count(*) FROM translation_paragraph_submissions WHERE user_id = ${userId}) AS total_paragraph_subs,
+        (SELECT count(*) FROM speaking_submissions WHERE user_id = ${userId}) AS total_speaking_subs
+    `
+    const aggRows: any = isPostgresDb()
+      ? await db.execute(aggQuery).catch(() => [])
+      : await db.all(aggQuery).catch(() => [])
+    const agg = (Array.isArray(aggRows) ? aggRows[0] : aggRows?.rows?.[0]) || {}
+
+    const totalCards = Number(agg.srs_total ?? 0)
+    const srsNew = Number(agg.srs_new ?? 0)
+    const srsLearning = Number(agg.srs_learning ?? 0)
+    const srsConsolidating = Number(agg.srs_consolidating ?? 0)
+    const srsMastered = Number(agg.srs_mastered ?? 0)
+
+    const memoryStages = {
+      new: { count: srsNew, percentage: totalCards > 0 ? Math.round((srsNew / totalCards) * 100) : 0 },
+      learning: { count: srsLearning, percentage: totalCards > 0 ? Math.round((srsLearning / totalCards) * 100) : 0 },
+      consolidating: { count: srsConsolidating, percentage: totalCards > 0 ? Math.round((srsConsolidating / totalCards) * 100) : 0 },
+      mastered: { count: srsMastered, percentage: totalCards > 0 ? Math.round((srsMastered / totalCards) * 100) : 0 },
+    }
+
+    const totalCardReviews = Number(agg.total_card_reviews ?? 0)
+    const correctCardReviews = Number(agg.correct_card_reviews ?? 0)
+    const totalSentenceLogs = Number(agg.total_sentence_logs ?? 0)
+    const correctSentenceLogs = Number(agg.correct_sentence_logs ?? 0)
+    const totalParagraphSubs = Number(agg.total_paragraph_subs ?? 0)
+    const totalSpeakingSubs = Number(agg.total_speaking_subs ?? 0)
+
+    const totalCompletedTurns = totalCardReviews + totalSentenceLogs
+    const totalCorrectTurns = correctCardReviews + correctSentenceLogs
+    const accuracyRate =
+      totalCompletedTurns > 0 ? parseFloat(((totalCorrectTurns / totalCompletedTurns) * 100).toFixed(1)) : 0.0
+
+    // 3. Fetch bounded recent details sequentially on the warm connection (fast, zero pool contention)
+    const streakRow = await db
+      .select()
+      .from(userStreaks)
+      .where(eq(userStreaks.userId, userId))
+      .limit(1)
+      .catch(() => [])
     const streak = streakRow[0] || { currentStreak: 0, longestStreak: 0, lastActivityDate: null }
 
-    // 3. Fetch User Decks & Cards
-    const userDecks = await db.select().from(decks).where(eq(decks.userId, userId)).orderBy(desc(decks.createdAt)).catch(() => [])
+    const userDecks = await db
+      .select({
+        id: decks.id,
+        title: decks.title,
+        description: decks.description,
+        isPublic: decks.isPublic,
+        createdAt: decks.createdAt,
+      })
+      .from(decks)
+      .where(eq(decks.userId, userId))
+      .orderBy(desc(decks.createdAt))
+      .limit(50)
+      .catch(() => [])
 
-    // 4. Fetch SRS States & Calculate 4 Memory Stages
-    const srsStates = await db.select().from(cardSrsStates).where(eq(cardSrsStates.userId, userId)).catch(() => [])
-
-    const totalCards = srsStates.length
-    const memoryStages = {
-      new: { count: 0, percentage: 0 },
-      learning: { count: 0, percentage: 0 },
-      consolidating: { count: 0, percentage: 0 },
-      mastered: { count: 0, percentage: 0 },
-    }
-
-    srsStates.forEach((state: any) => {
-      const rep = state.repetition || 0
-      const interval = state.interval || 0
-
-      if (rep === 0) {
-        memoryStages.new.count++
-      } else if (interval < 2) {
-        memoryStages.learning.count++
-      } else if (interval >= 2 && interval < 30) {
-        memoryStages.consolidating.count++
-      } else {
-        memoryStages.mastered.count++
-      }
-    })
-
-    if (totalCards > 0) {
-      memoryStages.new.percentage = Math.round((memoryStages.new.count / totalCards) * 100)
-      memoryStages.learning.percentage = Math.round((memoryStages.learning.count / totalCards) * 100)
-      memoryStages.consolidating.percentage = Math.round((memoryStages.consolidating.count / totalCards) * 100)
-      memoryStages.mastered.percentage = Math.round((memoryStages.mastered.count / totalCards) * 100)
-    }
-
-    // 5. Fetch Review Logs & Single Sentence Translation Logs for Accuracy Rate
-    const cardReviews = await db.select().from(reviewLogs).where(eq(reviewLogs.userId, userId)).orderBy(desc(reviewLogs.createdAt)).catch(() => [])
     const sentenceLogs = await db
       .select({
         id: translationLogs.id,
@@ -93,20 +127,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       .leftJoin(translationPrompts, eq(translationLogs.promptId, translationPrompts.id))
       .where(eq(translationLogs.userId, userId))
       .orderBy(desc(translationLogs.createdAt))
+      .limit(30)
       .catch(() => [])
 
-    const totalCardReviews = cardReviews.length
-    const correctCardReviews = cardReviews.filter((l: any) => l.rating >= 3).length
-
-    const totalSentenceLogs = sentenceLogs.length
-    const correctSentenceLogs = sentenceLogs.filter((s: any) => s.isCorrect).length
-
-    const totalCompletedTurns = totalCardReviews + totalSentenceLogs
-    const totalCorrectTurns = correctCardReviews + correctSentenceLogs
-
-    const accuracyRate = totalCompletedTurns > 0 ? parseFloat(((totalCorrectTurns / totalCompletedTurns) * 100).toFixed(1)) : 0.0
-
-    // 6. Fetch Speaking Submissions
     const speakingSubs = await db
       .select({
         id: speakingSubmissions.id,
@@ -126,9 +149,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       .leftJoin(speakingPrompts, eq(speakingSubmissions.promptId, speakingPrompts.id))
       .where(eq(speakingSubmissions.userId, userId))
       .orderBy(desc(speakingSubmissions.createdAt))
+      .limit(20)
       .catch(() => [])
 
-    // 7. Fetch Paragraph Submissions
     const paragraphSubs = await db
       .select({
         id: translationParagraphSubmissions.id,
@@ -143,6 +166,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       .leftJoin(translationParagraphs, eq(translationParagraphSubmissions.paragraphId, translationParagraphs.id))
       .where(eq(translationParagraphSubmissions.userId, userId))
       .orderBy(desc(translationParagraphSubmissions.createdAt))
+      .limit(20)
+      .catch(() => [])
+
+    const recentReviewLogs = await db
+      .select()
+      .from(reviewLogs)
+      .where(eq(reviewLogs.userId, userId))
+      .orderBy(desc(reviewLogs.createdAt))
+      .limit(15)
       .catch(() => [])
 
     return NextResponse.json({
@@ -156,7 +188,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       },
       streak,
       overview: {
-        totalDecks: userDecks.length,
+        totalDecks: Number(agg.total_decks ?? userDecks.length),
         totalSrsCardsTracked: totalCards,
         accuracyRate,
         totalCompletedTurns,
@@ -165,10 +197,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
           correct: correctSentenceLogs,
         },
         paragraph: {
-          total: paragraphSubs.length,
+          total: totalParagraphSubs,
         },
         speaking: {
-          total: speakingSubs.length,
+          total: totalSpeakingSubs,
         },
         memoryStages,
       },
@@ -176,7 +208,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       speakingSubmissions: speakingSubs,
       paragraphSubmissions: paragraphSubs,
       sentenceLogs,
-      recentReviewLogs: cardReviews.slice(0, 15),
+      recentReviewLogs,
     })
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 })

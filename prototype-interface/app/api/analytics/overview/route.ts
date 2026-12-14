@@ -33,7 +33,15 @@ export async function GET() {
     const userDeckIds = userDecks.map((d: any) => d.id)
 
     const userCards = userDeckIds.length > 0
-      ? await db.select({ id: cards.id }).from(cards).where(inArray(cards.deckId, userDeckIds))
+      ? await db
+          .select({
+            id: cards.id,
+            term: cards.term,
+            vietnameseDefinition: cards.vietnameseDefinition,
+            partOfSpeech: cards.partOfSpeech,
+          })
+          .from(cards)
+          .where(inArray(cards.deckId, userDeckIds))
       : []
     const userCardIds = userCards.map((c: any) => c.id)
     const totalCardsInDb = userCardIds.length
@@ -108,19 +116,39 @@ export async function GET() {
     const totalDecks = totalDecksRes[0]?.val || 0
     const paragraphLogs = paragraphLogsRes || []
 
-    let masteredCount = 0
-    let reviewingCount = 0
-    let learningCount = 0
-
+    const srsByCardId = new Map<string, any>()
     for (const s of srsStates) {
-      if (s.repetition > 0) {
-        if (s.interval >= 30) masteredCount++
-        else if (s.interval >= 2) reviewingCount++
-        else learningCount++
+      srsByCardId.set(s.cardId, s)
+    }
+
+    const memoryCards = {
+      mastered: [] as { id: string; term: string; meaning: string; pos: string | null }[],
+      reviewing: [] as { id: string; term: string; meaning: string; pos: string | null }[],
+      learning: [] as { id: string; term: string; meaning: string; pos: string | null }[],
+      new: [] as { id: string; term: string; meaning: string; pos: string | null }[],
+    }
+
+    for (const card of userCards) {
+      const s = srsByCardId.get(card.id)
+      const item = {
+        id: card.id,
+        term: card.term,
+        meaning: card.vietnameseDefinition,
+        pos: card.partOfSpeech || null,
+      }
+      if (s && s.repetition > 0) {
+        if (s.interval >= 30) memoryCards.mastered.push(item)
+        else if (s.interval >= 2) memoryCards.reviewing.push(item)
+        else memoryCards.learning.push(item)
+      } else {
+        memoryCards.new.push(item)
       }
     }
 
-    const newCardsCount = Math.max(0, totalCardsInDb - (masteredCount + reviewingCount + learningCount))
+    const masteredCount = memoryCards.mastered.length
+    const reviewingCount = memoryCards.reviewing.length
+    const learningCount = memoryCards.learning.length
+    const newCardsCount = memoryCards.new.length
     const userTranslationLogs = sentenceLogs
 
     const goodReviews = userReviewLogs.filter((r: any) => r.rating >= 3).length
@@ -302,6 +330,7 @@ export async function GET() {
         learning: learningCount,
         new: newCardsCount,
       },
+      memoryCards,
       recentTranslations: sentenceLogs.slice(0, 10),
       activityMap,
       collocationsMastered: 12,

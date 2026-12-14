@@ -10,8 +10,24 @@ import { INITIAL_COLLOCATIONS } from './initial_collocations'
 import { INITIAL_SPEAKING_PROMPTS } from './initial_speaking_prompts'
 import { INITIAL_TOPICS, ALL_TAXONOMY_TOPICS } from './initial_topics'
 
-let dbInstance: any = null
-let initializedSqlite = false
+const globalForDb = globalThis as unknown as {
+  __lfDbInstance?: any
+  __lfPgClient?: any
+  __lfSqliteInit?: boolean
+  __lfPgProbed?: boolean
+  __lfIsPostgres?: boolean
+}
+
+export function isPostgresDb(): boolean {
+  if (typeof globalForDb.__lfIsPostgres === 'boolean') {
+    return globalForDb.__lfIsPostgres
+  }
+  const connectionString = process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL
+  return Boolean(
+    connectionString &&
+      (connectionString.startsWith('postgres://') || connectionString.startsWith('postgresql://'))
+  )
+}
 
 function getSqliteDb() {
   const dbPath = process.env.DATABASE_PATH || path.join(process.cwd(), 'linguaflow.db')
@@ -24,7 +40,7 @@ function getSqliteDb() {
   const sqlite = new Database(dbPath)
   sqlite.pragma('journal_mode = WAL')
 
-  if (!initializedSqlite) {
+  if (!globalForDb.__lfSqliteInit) {
     sqlite.exec(`
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
@@ -383,119 +399,133 @@ function getSqliteDb() {
     } catch (e) {
       console.error('Error auto-seeding collocations, speaking prompts & topics:', e)
     }
-    initializedSqlite = true
+    globalForDb.__lfSqliteInit = true
   }
 
   return drizzleSqlite(sqlite, { schema: sqliteSchema })
 }
 
 export function getDb(): any {
-  if (!dbInstance) {
+  if (!globalForDb.__lfDbInstance) {
     const connectionString = process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL
 
     if (connectionString && (connectionString.startsWith('postgres://') || connectionString.startsWith('postgresql://'))) {
       try {
-        const client = postgres(connectionString, {
-          prepare: false,
-          ssl: 'require',
-          max: 5,
-          connect_timeout: 15,
-          idle_timeout: 20,
-        })
+        const client =
+          globalForDb.__lfPgClient ||
+          postgres(connectionString, {
+            prepare: false,
+            fetch_types: false,
+            ssl: 'require',
+            max: 5,
+            connect_timeout: 10,
+            idle_timeout: 20,
+            max_lifetime: 60 * 5,
+          })
+        globalForDb.__lfPgClient = client
 
         const pgDb = drizzlePostgres(client, { schema: pgSchema })
 
-        // Fast read-only schema check (avoids ACCESS EXCLUSIVE locks on concurrent cold starts)
-        ;(async () => {
-          try {
-            const probe = await client`
-              SELECT
-                to_regclass('public.card_topic_review_history') AS rev_tbl,
-                to_regclass('public.topics') AS topics_tbl,
-                COALESCE((SELECT count(*)::int FROM public.topics), 0) AS topic_cnt
-            `
-            const row = probe?.[0]
-            if (row?.topics_tbl && !row?.rev_tbl) {
-              await client.unsafe(`
-                ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS predicted_main_topic VARCHAR(50);
-                ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS predicted_subtopic VARCHAR(50);
-                ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS human_verified BOOLEAN NOT NULL DEFAULT FALSE;
-                ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS prediction_status VARCHAR(20) DEFAULT 'accepted';
-                ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS model_version VARCHAR(30);
-                CREATE TABLE IF NOT EXISTS public.card_topic_review_history (
-                  id VARCHAR(100) PRIMARY KEY,
-                  card_id VARCHAR(100) NOT NULL REFERENCES public.cards(id) ON DELETE CASCADE,
-                  action VARCHAR(30) NOT NULL,
-                  previous_topic_id VARCHAR(50),
-                  new_topic_id VARCHAR(50) NOT NULL,
-                  actor VARCHAR(50) NOT NULL DEFAULT 'system',
-                  created_at TIMESTAMPTZ DEFAULT NOW()
-                );
-              `)
-            }
-            if (row?.topics_tbl && Number(row?.topic_cnt ?? 0) < 56) {
-              const topicRows: any[] = []
-              let order = 0
-              for (const major of ALL_TAXONOMY_TOPICS) {
-                order++
-                topicRows.push({
-                  id: major.id,
-                  parentId: null,
-                  nameEn: major.nameEn,
-                  nameVi: major.nameVi,
-                  description: major.description || null,
-                  icon: major.icon || 'Folder',
-                  color: major.color || '#3B82F6',
-                  orderIndex: order,
-                })
-                for (const sub of major.subtopics) {
-                  order++
-                  topicRows.push({
-                    id: sub.id,
-                    parentId: sub.parentId,
-                    nameEn: sub.nameEn,
-                    nameVi: sub.nameVi,
-                    description: sub.description || null,
-                    icon: sub.icon || 'Folder',
-                    color: major.color || '#3B82F6',
-                    orderIndex: order,
-                  })
+        // Fast read-only schema check, deferred slightly so it doesn't contend with the first request
+        if (!globalForDb.__lfPgProbed) {
+          globalForDb.__lfPgProbed = true
+          setTimeout(() => {
+            ;(async () => {
+              try {
+                const probe = await client`
+                  SELECT
+                    to_regclass('public.card_topic_review_history') AS rev_tbl,
+                    to_regclass('public.topics') AS topics_tbl,
+                    COALESCE((SELECT count(*)::int FROM public.topics), 0) AS topic_cnt
+                `
+                const row = probe?.[0]
+                if (row?.topics_tbl && !row?.rev_tbl) {
+                  await client.unsafe(`
+                    ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS predicted_main_topic VARCHAR(50);
+                    ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS predicted_subtopic VARCHAR(50);
+                    ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS human_verified BOOLEAN NOT NULL DEFAULT FALSE;
+                    ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS prediction_status VARCHAR(20) DEFAULT 'accepted';
+                    ALTER TABLE public.card_topics ADD COLUMN IF NOT EXISTS model_version VARCHAR(30);
+                    CREATE TABLE IF NOT EXISTS public.card_topic_review_history (
+                      id VARCHAR(100) PRIMARY KEY,
+                      card_id VARCHAR(100) NOT NULL REFERENCES public.cards(id) ON DELETE CASCADE,
+                      action VARCHAR(30) NOT NULL,
+                      previous_topic_id VARCHAR(50),
+                      new_topic_id VARCHAR(50) NOT NULL,
+                      actor VARCHAR(50) NOT NULL DEFAULT 'system',
+                      created_at TIMESTAMPTZ DEFAULT NOW()
+                    );
+                  `)
                 }
+                if (row?.topics_tbl && Number(row?.topic_cnt ?? 0) < 56) {
+                  const topicRows: any[] = []
+                  let order = 0
+                  for (const major of ALL_TAXONOMY_TOPICS) {
+                    order++
+                    topicRows.push({
+                      id: major.id,
+                      parentId: null,
+                      nameEn: major.nameEn,
+                      nameVi: major.nameVi,
+                      description: major.description || null,
+                      icon: major.icon || 'Folder',
+                      color: major.color || '#3B82F6',
+                      orderIndex: order,
+                    })
+                    for (const sub of major.subtopics) {
+                      order++
+                      topicRows.push({
+                        id: sub.id,
+                        parentId: sub.parentId,
+                        nameEn: sub.nameEn,
+                        nameVi: sub.nameVi,
+                        description: sub.description || null,
+                        icon: sub.icon || 'Folder',
+                        color: major.color || '#3B82F6',
+                        orderIndex: order,
+                      })
+                    }
+                  }
+                  await pgDb.insert(pgSchema.topics).values(topicRows).onConflictDoNothing()
+                }
+              } catch (bgErr) {
+                console.warn('Postgres lightweight schema check warning:', bgErr)
               }
-              await pgDb.insert(pgSchema.topics).values(topicRows).onConflictDoNothing()
-            }
-          } catch (bgErr) {
-            console.warn('Postgres lightweight schema check warning:', bgErr)
-          }
-        })()
+            })()
+          }, 1500)
+        }
 
-        dbInstance = pgDb
+        globalForDb.__lfDbInstance = pgDb
+        globalForDb.__lfIsPostgres = true
         console.log('Connected to Supabase PostgreSQL with Postgres schema dialect.')
       } catch (err) {
         console.warn('Failed to connect to Supabase PostgreSQL, attempting local SQLite fallback:', err)
-        dbInstance = getSqliteDb()
+        globalForDb.__lfDbInstance = getSqliteDb()
+        globalForDb.__lfIsPostgres = false
       }
     } else {
-      dbInstance = getSqliteDb()
+      globalForDb.__lfDbInstance = getSqliteDb()
+      globalForDb.__lfIsPostgres = false
     }
   }
 
-  return dbInstance
+  return globalForDb.__lfDbInstance
 }
 
 export function fallbackToSqlite() {
   const hasPg = Boolean(process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL)
-  if (hasPg && dbInstance) {
+  if (hasPg && globalForDb.__lfDbInstance) {
     // On Vercel serverless Linux, better-sqlite3 native bindings are often unavailable;
     // do not poison the shared Postgres client after a transient timeout.
-    return dbInstance
+    return globalForDb.__lfDbInstance
   }
   try {
-    dbInstance = getSqliteDb()
-    return dbInstance
+    globalForDb.__lfDbInstance = getSqliteDb()
+    globalForDb.__lfIsPostgres = false
+    return globalForDb.__lfDbInstance
   } catch (err) {
     console.warn('SQLite fallback unavailable in this environment:', err)
-    return dbInstance
+    return globalForDb.__lfDbInstance
   }
 }
 

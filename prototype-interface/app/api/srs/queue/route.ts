@@ -105,7 +105,7 @@ export async function GET(request: Request) {
             cardSrsStates,
             and(eq(cards.id, cardSrsStates.cardId), eq(cardSrsStates.userId, userId))
           )
-          .where(inArray(cards.id, matchedCardIds))
+          .where(and(inArray(cards.id, matchedCardIds), eq(decks.userId, userId)))
           .limit(1000)
       } catch {
         topicCards = await activeDb
@@ -116,7 +116,7 @@ export async function GET(request: Request) {
             cardSrsStates,
             and(eq(cards.id, cardSrsStates.cardId), eq(cardSrsStates.userId, userId))
           )
-          .where(inArray(cards.id, matchedCardIds))
+          .where(and(inArray(cards.id, matchedCardIds), eq(decks.userId, userId)))
           .limit(1000)
       }
 
@@ -195,7 +195,7 @@ export async function GET(request: Request) {
       })
     }
 
-    // 3. Default SRS Queue Flow (All Decks)
+    // 3. Default SRS Queue Flow (All Decks owned by current user)
     let allUserCards: any[] = []
 
     try {
@@ -207,6 +207,7 @@ export async function GET(request: Request) {
           cardSrsStates,
           and(eq(cards.id, cardSrsStates.cardId), eq(cardSrsStates.userId, userId))
         )
+        .where(eq(decks.userId, userId))
         .limit(1000)
     } catch (dbErr) {
       console.warn('Queue default query failed, falling back to SQLite:', dbErr)
@@ -220,6 +221,7 @@ export async function GET(request: Request) {
             cardSrsStates,
             and(eq(cards.id, cardSrsStates.cardId), eq(cardSrsStates.userId, userId))
           )
+          .where(eq(decks.userId, userId))
           .limit(1000)
       } catch {}
     }
