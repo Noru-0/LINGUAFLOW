@@ -9,7 +9,15 @@ import {
   Save,
   ShieldCheck,
   TrendingUp,
+  Volume2,
 } from 'lucide-react'
+import {
+  AI_VOICE_PRESETS,
+  configureUtteranceWithVoice,
+  getEnglishSystemVoices,
+  getSavedVoiceSelection,
+  saveVoiceSelection,
+} from './voice-presets'
 import type {
   SpeakingCorrectionPolicy,
   SpeakingTutorPersona,
@@ -62,8 +70,28 @@ export function SpeakingProgressView({
   const [preferredLevel, setPreferredLevel] = useState<string>(preferences?.preferredLevel || 'B1')
   const [audioConsent, setAudioConsent] = useState<boolean>(preferences?.audioStorageConsent || false)
   const [retentionDays, setRetentionDays] = useState<number>(preferences?.audioRetentionDays || 30)
+  const [aiVoiceId, setAiVoiceId] = useState<string>(() => getSavedVoiceSelection())
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([])
   const [saving, setSaving] = useState(false)
   const [savedToast, setSavedToast] = useState(false)
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+    const syncVoices = () => setSystemVoices(getEnglishSystemVoices())
+    syncVoices()
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices)
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices)
+    }
+  }, [])
+
+  const previewVoice = (voiceId: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+    window.speechSynthesis.cancel()
+    const u = new SpeechSynthesisUtterance('Hello! Let us practice speaking English naturally today.')
+    configureUtteranceWithVoice(u, voiceId, speed)
+    window.speechSynthesis.speak(u)
+  }
 
   useEffect(() => {
     if (preferences) {
@@ -302,6 +330,48 @@ export function SpeakingProgressView({
               onChange={(e) => setSpeed(Number(e.target.value))}
               className="w-full accent-[var(--primary)]"
             />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-bold text-[var(--muted)]">
+              AI Tutor Voice & Accent
+            </label>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="Default AI tutor voice"
+                value={aiVoiceId}
+                onChange={(e) => {
+                  const next = e.target.value
+                  setAiVoiceId(next)
+                  saveVoiceSelection(next)
+                }}
+                className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3 py-2 text-sm text-[var(--foreground)]"
+              >
+                <optgroup label="Preset Tutor Voices">
+                  {AI_VOICE_PRESETS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </optgroup>
+                {systemVoices.length > 0 && (
+                  <optgroup label={`System English Voices (${systemVoices.length})`}>
+                    {systemVoices.map((v) => (
+                      <option key={v.name} value={`sys::${v.name}`}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => previewVoice(aiVoiceId)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3 py-2 text-xs font-bold text-[var(--primary)] hover:opacity-85"
+              >
+                <Volume2 className="h-3.5 w-3.5" /> Nghe thử
+              </button>
+            </div>
           </div>
 
           <div>

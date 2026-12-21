@@ -20,6 +20,7 @@ import {
   MODE_LABELS,
   type SpeakingSessionDetailData,
 } from './types'
+import { configureUtteranceWithVoice, getSavedVoiceSelection } from './voice-presets'
 
 interface SessionReviewViewProps {
   selectedSessionId: string | null
@@ -95,7 +96,7 @@ export function SessionReviewView({
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
     window.speechSynthesis.cancel()
     const u = new SpeechSynthesisUtterance(text)
-    u.lang = 'en-US'
+    configureUtteranceWithVoice(u, getSavedVoiceSelection(), 1.0)
     window.speechSynthesis.speak(u)
   }
 

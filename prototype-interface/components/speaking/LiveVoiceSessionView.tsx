@@ -29,6 +29,13 @@ import type {
 import { getVoiceStateLabel } from '@/lib/speaking/domain/state-machine'
 import { convertBlobToWav16k } from './audio-wav'
 import { MicrophoneTestPanel } from './MicrophoneTestPanel'
+import {
+  AI_VOICE_PRESETS,
+  configureUtteranceWithVoice,
+  getEnglishSystemVoices,
+  getSavedVoiceSelection,
+  saveVoiceSelection,
+} from './voice-presets'
 import { formatDuration, MODE_LABELS, PERSONA_LABELS } from './types'
 
 interface LiveVoiceSessionViewProps {
@@ -70,7 +77,20 @@ export function LiveVoiceSessionView({
   const [showMicTest, setShowMicTest] = useState(false)
   const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>('')
   const [lastRecordingUrl, setLastRecordingUrl] = useState<string | null>(null)
+  const [selectedVoiceId, setSelectedVoiceId] = useState<string>(() => getSavedVoiceSelection())
+  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([])
   const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  // Load browser speech synthesis English voices (handles async Chrome/Edge voiceschanged)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+    const syncVoices = () => setSystemVoices(getEnglishSystemVoices())
+    syncVoices()
+    window.speechSynthesis.addEventListener?.('voiceschanged', syncVoices)
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', syncVoices)
+    }
+  }, [])
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
@@ -196,15 +216,18 @@ export function LiveVoiceSessionView({
   }, [session?.id])
 
   const speakText = useCallback(
-    (text: string, turnId?: string) => {
+    (text: string, turnId?: string, overrideVoiceId?: string) => {
       if (isSpeakerMuted || typeof window === 'undefined' || !('speechSynthesis' in window)) {
         return
       }
       try {
         window.speechSynthesis.cancel()
         const utterance = new SpeechSynthesisUtterance(text)
-        utterance.lang = session?.voiceConfig?.lang || 'en-US'
-        utterance.rate = session?.voiceConfig?.rate || 1.0
+        configureUtteranceWithVoice(
+          utterance,
+          overrideVoiceId || selectedVoiceId,
+          session?.voiceConfig?.rate || 1.0
+        )
         utterance.onstart = () => setVoiceState('ai_speaking')
         utterance.onend = () => {
           setTtsFailedTurnId(null)
@@ -220,7 +243,7 @@ export function LiveVoiceSessionView({
         setVoiceState('ready')
       }
     },
-    [isSpeakerMuted, session?.voiceConfig?.lang, session?.voiceConfig?.rate]
+    [isSpeakerMuted, selectedVoiceId, session?.voiceConfig?.rate]
   )
 
   const spokenOpeningRef = useRef<string | null>(null)
@@ -707,20 +730,20 @@ export function LiveVoiceSessionView({
         </div>
       </div>
 
-      {/* Main 2-Column Studio Grid */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Left: Conversation Stage */}
-        <div className="space-y-4 lg:col-span-8">
+      {/* Main 2-Column Studio Grid: Left = Practice Stage + Hint, Right = Conversation Transcript + Vocab */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+        {/* Left Column: Active Practice Stage */}
+        <div className="space-y-4 lg:col-span-7">
           <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
-            {/* Voice Status Strip */}
+            {/* Voice Status Strip + AI Voice Selector */}
             <div
               role="status"
               aria-live="polite"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-4 py-2.5"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3.5 py-2.5"
             >
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
                 <span
-                  className={`inline-flex h-2.5 w-2.5 rounded-full ${
+                  className={`inline-flex h-2.5 w-2.5 shrink-0 rounded-full ${
                     isListeningNow
                       ? 'bg-rose-500'
                       : isTranscribing || voiceState === 'processing'
@@ -736,22 +759,44 @@ export function LiveVoiceSessionView({
                 <span className="text-xs font-extrabold uppercase tracking-wide text-[var(--foreground)]">
                   {isListeningNow ? 'Recording' : isTranscribing ? 'Transcribing' : stateMeta.label}
                 </span>
-                <span className="text-xs text-[var(--muted)]">
-                  —{' '}
-                  {isListeningNow
-                    ? 'Đang thu âm — thả Space để chuyển thành chữ.'
-                    : isTranscribing
-                      ? 'Đang chuyển giọng nói của bạn thành văn bản...'
-                      : 'Giữ Space để nói, hoặc gõ bên dưới.'}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
                 {micPermission === 'granted' && (
-                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5" /> Mic ready
                   </span>
                 )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {/* AI Voice Picker */}
+                <select
+                  aria-label="Choose AI tutor voice"
+                  value={selectedVoiceId}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    setSelectedVoiceId(nextId)
+                    saveVoiceSelection(nextId)
+                    speakText('Hello! I will be your English speaking tutor today.', undefined, nextId)
+                  }}
+                  className="max-w-[195px] rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-xs font-semibold text-[var(--foreground)]"
+                >
+                  <optgroup label="Preset Tutor Voices">
+                    {AI_VOICE_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {systemVoices.length > 0 && (
+                    <optgroup label={`System English Voices (${systemVoices.length})`}>
+                      {systemVoices.map((v) => (
+                        <option key={v.name} value={`sys::${v.name}`}>
+                          {v.name} ({v.lang})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -762,6 +807,7 @@ export function LiveVoiceSessionView({
                 >
                   <Mic className="h-3.5 w-3.5" /> {showMicTest ? 'Đóng Test Mic' : 'Test Mic'}
                 </button>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -845,7 +891,7 @@ export function LiveVoiceSessionView({
               </div>
             )}
 
-            {/* Push-to-Talk (Hold Space) Interactive Pad */}
+            {/* Push-to-Talk (Hold Space) Pad + Merged Quick Controls */}
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg-card-secondary)] px-4 py-5 text-center">
               <button
                 type="button"
@@ -878,7 +924,7 @@ export function LiveVoiceSessionView({
 
               {/* Live volume meter while holding Space */}
               {isListeningNow && (
-                <div className="mt-3 w-48 overflow-hidden rounded-full border border-[var(--border)] bg-[var(--card)] h-2">
+                <div className="mt-3 h-2 w-48 overflow-hidden rounded-full border border-[var(--border)] bg-[var(--card)]">
                   <div
                     className="h-full bg-rose-500 transition-all duration-75"
                     style={{ width: `${Math.max(8, liveMicLevel)}%` }}
@@ -905,10 +951,66 @@ export function LiveVoiceSessionView({
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-xs text-[var(--muted)]">
-                Giữ Space trong suốt lúc nói, thả ra để tự động phiên âm vào ô bên dưới, sau đó bấm Send.
-              </p>
+
+              {/* Merged Quick Controls Strip */}
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 border-t border-[var(--border)] pt-2.5 text-[11px] text-[var(--muted)]">
+                <span>
+                  <kbd className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--foreground)]">
+                    Space
+                  </kbd>{' '}
+                  giữ để nói
+                </span>
+                <span>•</span>
+                <span>
+                  <kbd className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--foreground)]">
+                    Ctrl+Enter
+                  </kbd>{' '}
+                  gửi câu trả lời
+                </span>
+                <span>•</span>
+                <button
+                  type="button"
+                  onClick={handleRequestHint}
+                  disabled={loadingHint || isPaused || finalizing}
+                  className="inline-flex items-center gap-1 font-bold text-amber-600 hover:underline disabled:opacity-50 dark:text-amber-400"
+                >
+                  <Lightbulb className="h-3 w-3" />
+                  {loadingHint ? 'Đang tạo gợi ý...' : 'Get Hint (Text)'}
+                </button>
+              </div>
             </div>
+
+            {/* Dedicated Text-Only Answer Hint Box (appears cleanly right under mic when requested) */}
+            {hintText && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                    <Lightbulb className="h-3.5 w-3.5" /> Answer Hint (Text Only)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleRequestHint}
+                      disabled={loadingHint}
+                      className="text-xs font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                    >
+                      Đổi gợi ý
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHintText(null)}
+                      aria-label="Dismiss hint"
+                      className="rounded-md p-0.5 text-[var(--muted)] hover:text-[var(--foreground)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[var(--foreground)]">
+                  {hintText}
+                </p>
+              </div>
+            )}
 
             {/* Draft Response + Send (Full auto-expanding box, no inner scrollbar) */}
             <div className="space-y-2.5">
@@ -958,13 +1060,17 @@ export function LiveVoiceSessionView({
               </div>
             </div>
           </div>
+        </div>
 
-          {/* Conversation Transcript (Full display without inner scrollbar) */}
+        {/* Right Column: Conversation Transcript (Full, easy to follow) & Target Vocabulary */}
+        <div className="space-y-4 lg:col-span-5">
           {showTranscript && (
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
-              <h4 className="mb-3 text-xs font-bold uppercase tracking-wide text-[var(--muted)]">
-                Conversation Transcript ({turns.length} turns)
-              </h4>
+              <div className="mb-3 flex items-center justify-between">
+                <h4 className="text-xs font-extrabold uppercase tracking-wide text-[var(--muted)]">
+                  Conversation Transcript ({turns.length} turns)
+                </h4>
+              </div>
               <div className="space-y-3">
                 {turns.map((turn) => (
                   <div
@@ -972,7 +1078,7 @@ export function LiveVoiceSessionView({
                     className={`flex ${turn.speaker === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[90%] rounded-2xl px-4 py-3 text-[15px] ${
+                      className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-sm ${
                         turn.speaker === 'user'
                           ? 'bg-[var(--primary)] text-white'
                           : 'border border-[var(--border)] bg-[var(--bg-card-secondary)] text-[var(--foreground)]'
@@ -990,52 +1096,6 @@ export function LiveVoiceSessionView({
               </div>
             </div>
           )}
-        </div>
-
-        {/* Right: Dedicated Text-Only Hint Box & Vocabulary Panel */}
-        <div className="space-y-4 lg:col-span-4">
-          {/* Dedicated Text-Only Answer Hint Card */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-amber-600 dark:text-amber-400">
-                <Lightbulb className="h-4 w-4" /> Answer Hint (Text Only)
-              </h4>
-              {hintText && (
-                <button
-                  type="button"
-                  onClick={() => setHintText(null)}
-                  aria-label="Dismiss hint"
-                  className="rounded-md p-1 text-[var(--muted)] hover:text-[var(--foreground)]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            {hintText ? (
-              <div className="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/[0.08] p-3.5 text-sm leading-relaxed text-[var(--foreground)]">
-                {hintText}
-              </div>
-            ) : (
-              <p className="mt-2.5 text-xs leading-relaxed text-[var(--muted)]">
-                Need an idea starter or phrase structure? Request a text-only hint without interrupting the conversation.
-              </p>
-            )}
-
-            <button
-              type="button"
-              onClick={handleRequestHint}
-              disabled={loadingHint || isPaused || finalizing}
-              className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-bold text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-300"
-            >
-              {loadingHint ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Lightbulb className="h-3.5 w-3.5" />
-              )}
-              {loadingHint ? 'Generating hint...' : hintText ? 'Get Another Hint' : 'Get Hint'}
-            </button>
-          </div>
 
           {/* Target Vocabulary Card */}
           {targetSenses.length > 0 && (
@@ -1056,28 +1116,6 @@ export function LiveVoiceSessionView({
               </div>
             </div>
           )}
-
-          {/* Quick Shortcuts Guide */}
-          <div className="space-y-1.5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 text-xs text-[var(--muted)] shadow-xs">
-            <div className="font-bold text-[var(--foreground)]">Quick Controls</div>
-            <div>
-              • Hold{' '}
-              <kbd className="rounded border border-[var(--border)] bg-[var(--bg-card-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
-                Space
-              </kbd>{' '}
-              to record voice
-            </div>
-            <div>
-              • Press{' '}
-              <kbd className="rounded border border-[var(--border)] bg-[var(--bg-card-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
-                Ctrl+Enter
-              </kbd>{' '}
-              to send answer
-            </div>
-            <div>
-              • Click <strong className="text-[var(--foreground)]">Get Hint</strong> anytime for text ideas
-            </div>
-          </div>
         </div>
       </div>
     </div>
