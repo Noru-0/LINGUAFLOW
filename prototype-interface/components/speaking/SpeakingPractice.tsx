@@ -131,19 +131,19 @@ export function SpeakingPractice() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-600">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[var(--primary)]">
             <Mic className="h-3.5 w-3.5" /> LinguaFlow Speaking
           </span>
-          <h2 className="mt-0.5 text-2xl font-extrabold text-slate-900">
+          <h2 className="mt-0.5 text-2xl font-extrabold text-[var(--foreground)]">
             Daily English Speaking Practice
           </h2>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-[var(--muted)]">
             Learn vocabulary → Speak → Receive evidence-based feedback → Review mistakes → Speak again.
           </p>
         </div>
 
         {startingSession && (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-3 py-1.5 text-xs font-bold text-[var(--primary)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Starting session...
           </span>
         )}
@@ -152,7 +152,7 @@ export function SpeakingPractice() {
       {/* Navigation Tabs */}
       <nav
         aria-label="Speaking module navigation"
-        className="flex flex-wrap gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs"
+        className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-1.5 shadow-xs"
       >
         {tabs.map(({ id, label, icon: Icon }) => {
           const active = activeTab === id
@@ -164,8 +164,8 @@ export function SpeakingPractice() {
               aria-current={active ? 'page' : undefined}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
                 active
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  ? 'bg-[var(--primary)] text-white shadow-xs'
+                  : 'text-[var(--muted)] hover:bg-[var(--bg-card-secondary)] hover:text-[var(--foreground)]'
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -178,7 +178,7 @@ export function SpeakingPractice() {
       {globalError && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-semibold text-rose-700 dark:text-rose-300"
         >
           {globalError}
         </div>

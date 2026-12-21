@@ -138,7 +138,7 @@ export function SessionReviewView({
   if (selectedSessionId) {
     if (loadingDetail || !detail) {
       return (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-8 text-center text-sm text-[var(--muted)]">
           Loading session report & transcript...
         </div>
       )
@@ -152,7 +152,7 @@ export function SessionReviewView({
           <button
             type="button"
             onClick={() => onSelectSession(null)}
-            className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-indigo-600"
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--muted)] hover:text-[var(--primary)]"
           >
             <ArrowLeft className="h-4 w-4" /> Back to My Sessions
           </button>
@@ -161,17 +161,17 @@ export function SessionReviewView({
             type="button"
             onClick={() => handleRetryPrompt()}
             disabled={creatingRetry !== null}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--primary)] px-4 py-2 text-xs font-bold text-white hover:opacity-90 disabled:opacity-60"
           >
             <RotateCcw className="h-3.5 w-3.5" /> Retry This Topic
           </button>
         </div>
 
         {/* Session Summary Header */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xs">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <div className="flex items-center gap-2 text-xs font-bold text-indigo-600">
+              <div className="flex items-center gap-2 text-xs font-bold text-[var(--primary)]">
                 <span>{MODE_LABELS[session.mode]}</span>
                 <span>•</span>
                 <span>{session.startedAt.slice(0, 10)}</span>
@@ -180,22 +180,22 @@ export function SessionReviewView({
                   <Clock className="h-3.5 w-3.5" /> {formatDuration(session.durationSeconds)}
                 </span>
               </div>
-              <h3 className="mt-1 text-xl font-extrabold text-slate-900">
+              <h3 className="mt-1 text-xl font-extrabold text-[var(--foreground)]">
                 {session.topicTitle || 'Free Conversation'}
               </h3>
             </div>
 
             {feedback && feedback.overallEstimate !== null && (
-              <div className="rounded-2xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-right">
-                <div className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700">
+              <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-2.5 text-right">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--primary)]">
                   {feedback.estimateLabel} (Not official IELTS)
                 </div>
                 <div className="mt-0.5 flex items-baseline justify-end gap-1.5">
-                  <Award className="h-4 w-4 text-indigo-600" />
-                  <span className="text-2xl font-black text-indigo-900">
+                  <Award className="h-4 w-4 text-[var(--primary)]" />
+                  <span className="text-2xl font-black text-[var(--foreground)]">
                     {feedback.overallEstimate.toFixed(1)}
                   </span>
-                  <span className="text-xs font-semibold text-indigo-600">
+                  <span className="text-xs font-semibold text-[var(--primary)]">
                     ({feedback.confidence} conf.)
                   </span>
                 </div>
@@ -204,8 +204,8 @@ export function SessionReviewView({
           </div>
 
           {feedback?.limitations && feedback.limitations.length > 0 && (
-            <div className="mt-4 flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+            <div className="mt-4 flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3.5 py-2.5 text-xs text-[var(--muted)]">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--muted)]" />
               <div>{feedback.limitations.join(' ')}</div>
             </div>
           )}
@@ -213,17 +213,17 @@ export function SessionReviewView({
 
         {/* Feedback Report Section */}
         {!feedback || feedback.evaluationStatus === 'failed' ? (
-          <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5">
+          <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <AlertCircle className="mt-0.5 h-5 w-5 text-amber-600" />
+                <AlertCircle className="mt-0.5 h-5 w-5 text-amber-600 dark:text-amber-400" />
                 <div>
-                  <h4 className="text-sm font-bold text-amber-900">
+                  <h4 className="text-sm font-bold text-[var(--foreground)]">
                     {feedback?.evaluationStatus === 'failed'
                       ? 'Evaluation could not be completed'
                       : 'Feedback not generated yet'}
                   </h4>
-                  <p className="text-xs text-amber-800 mt-0.5">
+                  <p className="mt-0.5 text-xs text-[var(--muted)]">
                     Your transcript is safely preserved below. You can run evaluation without repeating the conversation.
                   </p>
                 </div>
@@ -242,35 +242,35 @@ export function SessionReviewView({
         ) : (
           <div className="space-y-4">
             {/* Summary + Criteria Grid */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+            <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xs">
               <div>
-                <h4 className="text-sm font-extrabold text-slate-900">Session Summary</h4>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-700">{feedback.summary}</p>
+                <h4 className="text-sm font-extrabold text-[var(--foreground)]">Session Summary</h4>
+                <p className="mt-1.5 text-sm leading-relaxed text-[var(--muted)]">{feedback.summary}</p>
               </div>
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 {feedback.criteriaSummaries.map((c) => (
                   <div
                     key={c.name}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                    className="rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] p-4"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-extrabold text-slate-800">
+                      <span className="text-xs font-extrabold text-[var(--foreground)]">
                         {CRITERION_LABELS[c.name] || c.name}
                       </span>
                       {c.estimate !== null && (
-                        <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-extrabold text-indigo-800">
+                        <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-xs font-extrabold text-[var(--primary)]">
                           ~{c.estimate.toFixed(1)}
                         </span>
                       )}
                     </div>
                     {c.strengths.length > 0 && (
-                      <p className="mt-2 text-xs text-emerald-800">
+                      <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-300">
                         <strong>+</strong> {c.strengths[0]}
                       </p>
                     )}
                     {c.improvements.length > 0 && (
-                      <p className="mt-1 text-xs text-slate-600">
+                      <p className="mt-1 text-xs text-[var(--muted)]">
                         <strong>→</strong> {c.improvements[0]}
                       </p>
                     )}
@@ -279,8 +279,8 @@ export function SessionReviewView({
               </div>
 
               {/* Explicit Pronunciation Rule Notice */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
-                <strong className="text-slate-800">Pronunciation:</strong>{' '}
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-4 py-3 text-xs text-[var(--muted)]">
+                <strong className="text-[var(--foreground)]">Pronunciation:</strong>{' '}
                 {feedback.pronunciation.available
                   ? `Estimated ${feedback.pronunciation.estimate ?? '—'} — ${feedback.pronunciation.reason}`
                   : feedback.pronunciation.reason}
@@ -288,12 +288,12 @@ export function SessionReviewView({
             </div>
 
             {/* Evidence-Linked Correction Cards */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-              <h4 className="text-sm font-extrabold text-slate-900 mb-3">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xs">
+              <h4 className="mb-3 text-sm font-extrabold text-[var(--foreground)]">
                 Evidence-Based Corrections ({feedback.items.length})
               </h4>
               {feedback.items.length === 0 ? (
-                <p className="text-sm text-slate-500">
+                <p className="text-sm text-[var(--muted)]">
                   No specific transcript-grounded corrections were flagged in this session.
                 </p>
               ) : (
@@ -301,14 +301,14 @@ export function SessionReviewView({
                   {feedback.items.map((item) => (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-slate-200 p-4 space-y-2"
+                      className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] p-4"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                          <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-bold text-[var(--primary)]">
                             {CRITERION_LABELS[item.criterion] || item.criterion}
                           </span>
-                          <span className="text-xs font-bold text-slate-900">
+                          <span className="text-xs font-bold text-[var(--foreground)]">
                             {item.observation}
                           </span>
                         </div>
@@ -316,31 +316,31 @@ export function SessionReviewView({
                           type="button"
                           onClick={() => handleRetryPrompt(item.evidenceTurnId)}
                           disabled={creatingRetry !== null}
-                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-500/30 bg-[var(--card)] px-2.5 py-1 text-xs font-semibold text-[var(--primary)] hover:opacity-85"
                         >
                           <RotateCcw className="h-3 w-3" /> Retry Prompt
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
-                        <div className="rounded-lg bg-rose-50/70 border border-rose-200 px-3 py-2">
-                          <span className="block text-[10px] font-bold uppercase text-rose-700">
+                      <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2">
+                          <span className="block text-[10px] font-bold uppercase text-rose-600 dark:text-rose-400">
                             You said
                           </span>
-                          <span className="font-medium text-rose-950">&ldquo;{item.quote}&rdquo;</span>
+                          <span className="font-medium text-[var(--foreground)]">&ldquo;{item.quote}&rdquo;</span>
                         </div>
-                        <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 px-3 py-2">
-                          <span className="block text-[10px] font-bold uppercase text-emerald-700">
+                        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2">
+                          <span className="block text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400">
                             Suggested improvement
                           </span>
-                          <span className="font-semibold text-emerald-950">
+                          <span className="font-semibold text-[var(--foreground)]">
                             &ldquo;{item.suggestedCorrection}&rdquo;
                           </span>
                         </div>
                       </div>
 
-                      <p className="text-xs text-slate-700">{item.explanation}</p>
-                      <p className="text-xs text-indigo-700 font-medium">
+                      <p className="text-xs text-[var(--muted)]">{item.explanation}</p>
+                      <p className="text-xs font-medium text-[var(--primary)]">
                         Tip: {item.practiceTip}
                       </p>
                     </div>
@@ -353,37 +353,37 @@ export function SessionReviewView({
 
         {/* Target Vocabulary Senses Evidence */}
         {targetSenses.length > 0 && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-            <h4 className="flex items-center gap-2 text-sm font-extrabold text-slate-900 mb-3">
-              <BookOpen className="h-4 w-4 text-indigo-600" /> Target Vocabulary Sense Outcomes
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xs">
+            <h4 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-[var(--foreground)]">
+              <BookOpen className="h-4 w-4 text-[var(--primary)]" /> Target Vocabulary Sense Outcomes
             </h4>
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {targetSenses.map((s) => (
                 <div
                   key={s.id}
-                  className="rounded-xl border border-slate-200 p-3.5 text-xs space-y-1"
+                  className="space-y-1 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] p-3.5 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-slate-900">{s.targetWord}</span>
+                    <span className="text-sm font-bold text-[var(--foreground)]">{s.targetWord}</span>
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
                         s.outcome === 'used_correctly'
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                           : s.outcome === 'used_with_error'
-                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                            : 'bg-slate-100 text-slate-600'
+                            ? 'border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                            : 'bg-[var(--card)] text-[var(--muted)]'
                       }`}
                     >
                       {s.outcome.replace(/_/g, ' ')}
                     </span>
                   </div>
-                  <p className="text-slate-500">Sense: {s.intendedDefinition}</p>
+                  <p className="text-[var(--muted)]">Sense: {s.intendedDefinition}</p>
                   {s.evidenceText && (
-                    <p className="rounded bg-slate-50 px-2 py-1 text-slate-700 italic">
+                    <p className="rounded bg-[var(--card)] px-2 py-1 italic text-[var(--foreground)]">
                       &ldquo;{s.evidenceText}&rdquo;
                     </p>
                   )}
-                  {s.explanation && <p className="text-slate-600">{s.explanation}</p>}
+                  {s.explanation && <p className="text-[var(--muted)]">{s.explanation}</p>}
                 </div>
               ))}
             </div>
@@ -391,8 +391,8 @@ export function SessionReviewView({
         )}
 
         {/* Full Turn-by-Turn Transcript with Replay */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-          <h4 className="text-sm font-extrabold text-slate-900 mb-3">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xs">
+          <h4 className="mb-3 text-sm font-extrabold text-[var(--foreground)]">
             Full Transcript ({turns.length} turns)
           </h4>
           <div className="space-y-2.5">
@@ -401,23 +401,23 @@ export function SessionReviewView({
                 key={turn.id}
                 className={`rounded-xl border px-4 py-3 text-sm ${
                   turn.speaker === 'user'
-                    ? 'border-indigo-200 bg-indigo-50/40'
-                    : 'border-slate-200 bg-slate-50/60'
+                    ? 'border-indigo-500/30 bg-indigo-500/[0.06]'
+                    : 'border-[var(--border)] bg-[var(--bg-card-secondary)]'
                 }`}
               >
-                <div className="flex items-center justify-between text-xs font-bold text-slate-500 mb-1">
+                <div className="mb-1 flex items-center justify-between text-xs font-bold text-[var(--muted)]">
                   <span>
                     #{turn.sequenceNumber} · {turn.speaker === 'user' ? 'You' : 'AI Tutor'}
                   </span>
                   <button
                     type="button"
                     onClick={() => speakTurn(turn.transcriptText)}
-                    className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-800"
+                    className="inline-flex items-center gap-1 text-[var(--primary)] hover:underline"
                   >
                     <Volume2 className="h-3.5 w-3.5" /> Replay
                   </button>
                 </div>
-                <p className="text-slate-800 leading-relaxed">{turn.transcriptText}</p>
+                <p className="leading-relaxed text-[var(--foreground)]">{turn.transcriptText}</p>
               </div>
             ))}
           </div>
@@ -429,22 +429,22 @@ export function SessionReviewView({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-base font-extrabold text-slate-900">Your Speaking Sessions</h3>
+        <h3 className="text-base font-extrabold text-[var(--foreground)]">Your Speaking Sessions</h3>
         <button
           type="button"
           onClick={loadList}
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--bg-card-secondary)]"
         >
           <RefreshCw className="h-3.5 w-3.5" /> Refresh
         </button>
       </div>
 
       {loadingList ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-8 text-center text-sm text-[var(--muted)]">
           Loading session history...
         </div>
       ) : sessions.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-8 text-center text-sm text-[var(--muted)]">
           You have not completed any speaking sessions yet. Start one from Home or Topics!
         </div>
       ) : (
@@ -454,14 +454,14 @@ export function SessionReviewView({
               key={s.id}
               type="button"
               onClick={() => onSelectSession(s.id)}
-              className="flex w-full items-center justify-between rounded-2xl border border-slate-200 bg-white px-5 py-4 text-left shadow-xs hover:border-indigo-300 transition"
+              className="flex w-full items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--card)] px-5 py-4 text-left shadow-xs transition hover:border-[var(--primary)]"
             >
               <div className="min-w-0 pr-4">
-                <div className="truncate text-sm font-extrabold text-slate-900">
+                <div className="truncate text-sm font-extrabold text-[var(--foreground)]">
                   {s.topicTitle || 'Free Conversation'}
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                  <span className="rounded-full bg-[var(--bg-card-secondary)] px-2 py-0.5 font-semibold text-[var(--foreground)]">
                     {MODE_LABELS[s.mode]}
                   </span>
                   <span>{formatDuration(s.durationSeconds)}</span>
@@ -469,7 +469,7 @@ export function SessionReviewView({
                   <span>{s.startedAt.slice(0, 10)}</span>
                 </div>
               </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700 border border-emerald-200">
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">
                 <CheckCircle2 className="h-3.5 w-3.5" /> {s.status}
               </span>
             </button>

@@ -95,6 +95,16 @@ export async function POST(
       userAction: action,
     })
 
+    // Hint requests are text-only helper suggestions and should not pollute conversation turns
+    if (action === 'hint') {
+      return NextResponse.json({
+        userTurn: null,
+        aiTurn: null,
+        shouldWrapUp: false,
+        hintText: reply.hintText || reply.replyText,
+      })
+    }
+
     const aiTurn = await appendSessionTurn({
       sessionId: session.id,
       speaker: 'ai',
