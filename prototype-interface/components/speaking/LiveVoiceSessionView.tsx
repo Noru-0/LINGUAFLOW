@@ -730,10 +730,10 @@ export function LiveVoiceSessionView({
         </div>
       </div>
 
-      {/* Main 2-Column Studio Grid: Left = Practice Stage + Hint, Right = Conversation Transcript + Vocab */}
-      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-        {/* Left Column: Active Practice Stage */}
-        <div className="space-y-4 lg:col-span-7">
+      {/* Main 2-Column Studio Grid (4:6 ratio): Left = Practice Stage + Hint, Right = Conversation Transcript + Vocab */}
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-10">
+        {/* Left Column (40%): Active Practice Stage */}
+        <div className="space-y-4 lg:col-span-4">
           <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
             {/* Voice Status Strip + AI Voice Selector */}
             <div
@@ -1062,8 +1062,8 @@ export function LiveVoiceSessionView({
           </div>
         </div>
 
-        {/* Right Column: Conversation Transcript (Full, easy to follow) & Target Vocabulary */}
-        <div className="space-y-4 lg:col-span-5">
+        {/* Right Column (60%): Conversation Transcript (Full, easy to follow) & Target Vocabulary */}
+        <div className="space-y-4 lg:col-span-6">
           {showTranscript && (
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
               <div className="mb-3 flex items-center justify-between">
