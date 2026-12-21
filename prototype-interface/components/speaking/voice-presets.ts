@@ -99,27 +99,31 @@ export const AI_VOICE_PRESETS: AiVoicePreset[] = [
 
 const STORAGE_KEY = 'linguaflow_speaking_ai_voice'
 
+// Monotonic sequence ID guarantees at most ONE audio playback is ever active
+let playbackSeq = 0
 let activeAudioEl: HTMLAudioElement | null = null
-let activeAudioUrl: string | null = null
 let activeAbortController: AbortController | null = null
 
+// Client-side object-URL cache for instant 0ms replays & prefetched turns
+const clientAudioUrlCache = new Map<string, string>()
+const inflightFetchCache = new Map<string, Promise<string>>()
+const MAX_CLIENT_CACHE = 40
+
 export function stopAiVoice(): void {
+  playbackSeq++
   if (activeAbortController) {
     activeAbortController.abort()
     activeAbortController = null
   }
   if (activeAudioEl) {
     try {
+      activeAudioEl.onplay = null
+      activeAudioEl.onended = null
+      activeAudioEl.onerror = null
       activeAudioEl.pause()
-      activeAudioEl.src = ''
+      activeAudioEl.currentTime = 0
     } catch {}
     activeAudioEl = null
-  }
-  if (activeAudioUrl) {
-    try {
-      URL.revokeObjectURL(activeAudioUrl)
-    } catch {}
-    activeAudioUrl = null
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
@@ -211,8 +215,10 @@ function speakWithBrowserFallback(
   text: string,
   selectionId: string,
   baseRate: number,
+  mySeq: number,
   callbacks?: { onStart?: () => void; onEnd?: () => void; onError?: () => void }
 ): void {
+  if (mySeq !== playbackSeq) return
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     callbacks?.onError?.()
     return
@@ -221,53 +227,43 @@ function speakWithBrowserFallback(
     window.speechSynthesis.cancel()
     const utterance = new SpeechSynthesisUtterance(text)
     configureUtteranceWithVoice(utterance, selectionId, baseRate)
-    utterance.onstart = () => callbacks?.onStart?.()
-    utterance.onend = () => callbacks?.onEnd?.()
-    utterance.onerror = () => callbacks?.onError?.()
+    utterance.onstart = () => {
+      if (mySeq === playbackSeq) callbacks?.onStart?.()
+    }
+    utterance.onend = () => {
+      if (mySeq === playbackSeq) callbacks?.onEnd?.()
+    }
+    utterance.onerror = () => {
+      if (mySeq === playbackSeq) callbacks?.onError?.()
+    }
     window.speechSynthesis.speak(utterance)
   } catch {
-    callbacks?.onError?.()
+    if (mySeq === playbackSeq) callbacks?.onError?.()
   }
 }
 
-/**
- * Plays natural, expressive AI speech:
- * - For HD Neural presets: synthesizes via server-side Gemini 2.5 Flash TTS
- *   (authentic intonation, word stress, connected speech, and natural pauses).
- * - Automatically falls back to browser speechSynthesis if offline/unavailable
- *   or if the user explicitly chose a local system voice (`sys::`).
- */
-export async function playAiVoice(
+async function fetchOrGetCachedAudioUrl(
   text: string,
-  selectionId: string,
-  baseRate: number = 1.0,
-  callbacks?: { onStart?: () => void; onEnd?: () => void; onError?: () => void }
-): Promise<void> {
-  stopAiVoice()
+  preset: AiVoicePreset,
+  signal?: AbortSignal
+): Promise<string> {
+  const cacheKey = `${preset.id}::${text}`
+  const cached = clientAudioUrlCache.get(cacheKey)
+  if (cached) return cached
 
-  const trimmed = text.trim()
-  if (!trimmed) return
+  const inflight = inflightFetchCache.get(cacheKey)
+  if (inflight) return inflight
 
-  // Explicit browser system voice selected
-  if (selectionId.startsWith('sys::')) {
-    speakWithBrowserFallback(trimmed, selectionId, baseRate, callbacks)
-    return
-  }
-
-  const preset = AI_VOICE_PRESETS.find((p) => p.id === selectionId) || AI_VOICE_PRESETS[0]
-  const controller = new AbortController()
-  activeAbortController = controller
-
-  try {
+  const promise = (async () => {
     const res = await fetch('/api/speaking/tts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        text: trimmed,
+        text,
         voiceName: preset.geminiVoice,
         styleInstruction: preset.styleInstruction,
       }),
-      signal: controller.signal,
+      signal,
     })
 
     if (!res.ok) {
@@ -275,36 +271,101 @@ export async function playAiVoice(
     }
 
     const blob = await res.blob()
-    if (controller.signal.aborted) return
-
     const url = URL.createObjectURL(blob)
-    activeAudioUrl = url
+
+    if (clientAudioUrlCache.size >= MAX_CLIENT_CACHE) {
+      const oldestKey = clientAudioUrlCache.keys().next().value
+      if (oldestKey) {
+        const oldUrl = clientAudioUrlCache.get(oldestKey)
+        if (oldUrl) URL.revokeObjectURL(oldUrl)
+        clientAudioUrlCache.delete(oldestKey)
+      }
+    }
+    clientAudioUrlCache.set(cacheKey, url)
+    return url
+  })()
+
+  inflightFetchCache.set(cacheKey, promise)
+  try {
+    return await promise
+  } finally {
+    inflightFetchCache.delete(cacheKey)
+  }
+}
+
+/**
+ * Prefetches neural TTS audio silently in the background so clicking Listen plays with 0ms delay.
+ */
+export function prefetchAiVoice(text: string, selectionId: string): void {
+  const trimmed = text.trim()
+  if (!trimmed || selectionId.startsWith('sys::')) return
+  const preset = AI_VOICE_PRESETS.find((p) => p.id === selectionId) || AI_VOICE_PRESETS[0]
+  void fetchOrGetCachedAudioUrl(trimmed, preset).catch(() => {})
+}
+
+/**
+ * Plays natural, expressive AI speech with strict single-playback enforcement:
+ * starting any new audio immediately cancels and silences any previous audio or in-flight request.
+ */
+export async function playAiVoice(
+  text: string,
+  selectionId: string,
+  baseRate: number = 1.0,
+  callbacks?: {
+    onLoading?: () => void
+    onStart?: () => void
+    onEnd?: () => void
+    onError?: () => void
+  }
+): Promise<void> {
+  // Immediately stop any currently playing audio or pending synthesis
+  stopAiVoice()
+  const mySeq = playbackSeq
+
+  const trimmed = text.trim()
+  if (!trimmed) return
+
+  // Explicit browser system voice selected
+  if (selectionId.startsWith('sys::')) {
+    speakWithBrowserFallback(trimmed, selectionId, baseRate, mySeq, callbacks)
+    return
+  }
+
+  const preset = AI_VOICE_PRESETS.find((p) => p.id === selectionId) || AI_VOICE_PRESETS[0]
+  const cacheKey = `${preset.id}::${trimmed}`
+  if (!clientAudioUrlCache.has(cacheKey)) {
+    callbacks?.onLoading?.()
+  }
+
+  const controller = new AbortController()
+  activeAbortController = controller
+
+  try {
+    const url = await fetchOrGetCachedAudioUrl(trimmed, preset, controller.signal)
+    if (mySeq !== playbackSeq) return
+
     const audio = new Audio(url)
     audio.playbackRate = Math.min(1.4, Math.max(0.75, baseRate * preset.rate))
     activeAudioEl = audio
 
-    audio.onplay = () => callbacks?.onStart?.()
+    audio.onplay = () => {
+      if (mySeq === playbackSeq) callbacks?.onStart?.()
+    }
     audio.onended = () => {
-      if (activeAudioUrl === url) {
-        URL.revokeObjectURL(url)
-        activeAudioUrl = null
+      if (mySeq === playbackSeq) {
         activeAudioEl = null
+        callbacks?.onEnd?.()
       }
-      callbacks?.onEnd?.()
     }
     audio.onerror = () => {
-      if (activeAudioUrl === url) {
-        URL.revokeObjectURL(url)
-        activeAudioUrl = null
-        activeAudioEl = null
-      }
-      speakWithBrowserFallback(trimmed, selectionId, baseRate, callbacks)
+      if (mySeq !== playbackSeq) return
+      activeAudioEl = null
+      speakWithBrowserFallback(trimmed, selectionId, baseRate, mySeq, callbacks)
     }
 
     await audio.play()
   } catch (err: any) {
-    if (err?.name === 'AbortError') return
-    // Seamless fallback to browser speech synthesis so learner never loses audio
-    speakWithBrowserFallback(trimmed, selectionId, baseRate, callbacks)
+    if (mySeq !== playbackSeq || err?.name === 'AbortError') return
+    speakWithBrowserFallback(trimmed, selectionId, baseRate, mySeq, callbacks)
   }
 }

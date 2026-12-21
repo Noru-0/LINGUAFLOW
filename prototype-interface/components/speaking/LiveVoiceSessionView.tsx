@@ -80,7 +80,9 @@ export function LiveVoiceSessionView({
   const [lastRecordingUrl, setLastRecordingUrl] = useState<string | null>(null)
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>(() => getSavedVoiceSelection())
   const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>([])
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false)
   const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const recordingAudioRef = useRef<HTMLAudioElement | null>(null)
 
   // Load browser speech synthesis English voices (handles async Chrome/Edge voiceschanged)
   useEffect(() => {
@@ -216,17 +218,29 @@ export function LiveVoiceSessionView({
       if (isSpeakerMuted || typeof window === 'undefined') {
         return
       }
+      // Pause user's own recording playback if it's playing
+      if (recordingAudioRef.current) {
+        try {
+          recordingAudioRef.current.pause()
+        } catch {}
+      }
       void playAiVoice(
         text,
         overrideVoiceId || selectedVoiceId,
         session?.voiceConfig?.rate || 1.0,
         {
-          onStart: () => setVoiceState('ai_speaking'),
+          onLoading: () => setIsLoadingAudio(true),
+          onStart: () => {
+            setIsLoadingAudio(false)
+            setVoiceState('ai_speaking')
+          },
           onEnd: () => {
+            setIsLoadingAudio(false)
             setTtsFailedTurnId(null)
             setVoiceState((prev) => (prev === 'ai_speaking' ? 'ready' : prev))
           },
           onError: () => {
+            setIsLoadingAudio(false)
             if (turnId) setTtsFailedTurnId(turnId)
             setVoiceState('ready')
           },
@@ -835,7 +849,15 @@ export function LiveVoiceSessionView({
                     onClick={() => speakText(lastAiTurn.transcriptText, lastAiTurn.id)}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
                   >
-                    <Volume2 className="h-3.5 w-3.5" /> Listen
+                    {isLoadingAudio ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading voice...
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5" /> Listen
+                      </>
+                    )}
                   </button>
                 </div>
                 <p className="mt-2 text-[15px] font-medium leading-relaxed text-[var(--foreground)]">
@@ -1018,7 +1040,13 @@ export function LiveVoiceSessionView({
                 {lastRecordingUrl ? (
                   <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
                     <span className="font-semibold">Bản thu gần nhất:</span>
-                    <audio controls src={lastRecordingUrl} className="h-8 max-w-[230px]" />
+                    <audio
+                      ref={recordingAudioRef}
+                      controls
+                      src={lastRecordingUrl}
+                      onPlay={() => stopAiVoice()}
+                      className="h-8 max-w-[230px]"
+                    />
                   </div>
                 ) : (
                   <span className="text-xs text-[var(--muted)]">
