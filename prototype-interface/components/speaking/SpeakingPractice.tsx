@@ -127,7 +127,7 @@ export function SpeakingPractice() {
   ]
 
   return (
-    <div className="mx-auto w-full max-w-[1440px] space-y-4 pb-12">
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 px-4 pt-4 pb-16 sm:px-6 sm:pt-6 lg:px-8">
       {/* Compact Header + Single-Row Horizontal Tab Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
         <div className="min-w-0">
