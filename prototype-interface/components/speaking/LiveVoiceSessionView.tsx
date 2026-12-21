@@ -731,7 +731,7 @@ export function LiveVoiceSessionView({
       </div>
 
       {/* Main 2-Column Studio Grid: Left = Practice Stage + Hint, Right = Conversation Transcript + Vocab */}
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
         {/* Left Column: Active Practice Stage */}
         <div className="space-y-4 lg:col-span-7">
           <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">

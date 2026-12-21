@@ -127,53 +127,57 @@ export function SpeakingPractice() {
   ]
 
   return (
-    <div className="mx-auto max-w-5xl space-y-5 pb-12">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[var(--primary)]">
-            <Mic className="h-3.5 w-3.5" /> LinguaFlow Speaking
-          </span>
-          <h2 className="mt-0.5 text-2xl font-extrabold text-[var(--foreground)]">
-            Daily English Speaking Practice
-          </h2>
-          <p className="text-xs text-[var(--muted)]">
-            Learn vocabulary → Speak → Receive evidence-based feedback → Review mistakes → Speak again.
-          </p>
+    <div className="mx-auto w-full max-w-[1440px] space-y-4 pb-12">
+      {/* Compact Header + Single-Row Horizontal Tab Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-[var(--primary)]">
+              <Mic className="h-3.5 w-3.5" /> Speaking
+            </span>
+            <span className="text-[var(--muted)]">·</span>
+            <h2 className="truncate text-lg font-extrabold text-[var(--foreground)]">
+              Daily English Speaking Practice
+            </h2>
+          </div>
         </div>
 
-        {startingSession && (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-3 py-1.5 text-xs font-bold text-[var(--primary)]">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Starting session...
-          </span>
-        )}
-      </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {startingSession && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/10 px-3 py-1 text-xs font-bold text-[var(--primary)]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Starting...
+            </span>
+          )}
 
-      {/* Navigation Tabs */}
-      <nav
-        aria-label="Speaking module navigation"
-        className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-1.5 shadow-xs"
-      >
-        {tabs.map(({ id, label, icon: Icon }) => {
-          const active = activeTab === id
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveTab(id)}
-              aria-current={active ? 'page' : undefined}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                active
-                  ? 'bg-[var(--primary)] text-white shadow-xs'
-                  : 'text-[var(--muted)] hover:bg-[var(--bg-card-secondary)] hover:text-[var(--foreground)]'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{label}</span>
-            </button>
-          )
-        })}
-      </nav>
+          <div
+            role="tablist"
+            aria-label="Speaking module navigation"
+            style={{ display: 'inline-flex', flexDirection: 'row', flexWrap: 'nowrap' }}
+            className="max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)] p-1 shadow-2xs"
+          >
+            {tabs.map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id
+              return (
+                <button
+                  key={id}
+                  role="tab"
+                  type="button"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(id)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                    active
+                      ? 'bg-[var(--primary)] text-white shadow-2xs'
+                      : 'text-[var(--muted)] hover:bg-[var(--bg-card-secondary)] hover:text-[var(--foreground)]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </div>
 
       {globalError && (
         <div
