@@ -1,15 +1,18 @@
 /**
  * Converts a browser-recorded audio Blob (e.g. WebM/Opus or MP4) into a clean,
- * uncompressed 16kHz mono 16-bit PCM WAV Blob.
+ * loudness-boosted 16kHz mono 16-bit PCM WAV Blob for both playback and STT.
  *
- * Why: Fragmented WebM/Opus chunks from MediaRecorder can trigger decoding issues
- * or hallucinations in multimodal STT models. Standard 16kHz mono PCM WAV is
- * universally and losslessly decoded, and lets us measure true RMS speech energy
- * before uploading.
+ * Processing pipeline:
+ * 1. High-pass filter (85 Hz) to strip low-frequency desk/fan hum before amplification.
+ * 2. Resample to 16kHz mono.
+ * 3. Compute RMS speech loudness (ignoring brief key-click edges) and boost quiet
+ *    microphone recordings toward target -15 dBFS (up to 12x / +21.5 dB gain).
+ * 4. Smooth soft-limiter so transients/key-clicks never harshly clip.
  */
 export async function convertBlobToWav16k(blob: Blob): Promise<{
   wavBlob: Blob
   rms: number
+  appliedGain: number
   durationSeconds: number
 }> {
   const arrayBuffer = await blob.arrayBuffer()
@@ -24,30 +27,46 @@ export async function convertBlobToWav16k(blob: Blob): Promise<{
     const offlineCtx = new OfflineAudioContext(1, frameCount, targetSampleRate)
     const source = offlineCtx.createBufferSource()
     source.buffer = decoded
-    source.connect(offlineCtx.destination)
+
+    // Remove low-frequency rumble/hum before boosting gain
+    const highpass = offlineCtx.createBiquadFilter()
+    highpass.type = 'highpass'
+    highpass.frequency.value = 85
+
+    source.connect(highpass)
+    highpass.connect(offlineCtx.destination)
     source.start(0)
 
     const rendered = await offlineCtx.startRendering()
     const samples = rendered.getChannelData(0)
 
-    // Compute RMS & peak for silence check + gentle normalization if very quiet
+    // Measure RMS on the core portion (skip 60ms start / 80ms end to avoid Space-key click bias)
+    const trimStart = Math.min(samples.length, Math.floor(targetSampleRate * 0.06))
+    const trimEnd = Math.max(trimStart + 1, samples.length - Math.floor(targetSampleRate * 0.08))
+
     let sumSq = 0
-    let peak = 0
-    for (let i = 0; i < samples.length; i++) {
+    for (let i = trimStart; i < trimEnd; i++) {
       const s = samples[i]
       sumSq += s * s
-      const abs = Math.abs(s)
-      if (abs > peak) peak = abs
     }
-    const rms = Math.sqrt(sumSq / Math.max(1, samples.length))
+    const coreLength = Math.max(1, trimEnd - trimStart)
+    const rms = Math.sqrt(sumSq / coreLength)
 
-    // Gentle normalization only if speech is audible but quiet (avoid boosting pure noise floor)
-    const gain = peak > 0.02 && peak < 0.5 ? Math.min(3.0, 0.85 / peak) : 1.0
+    // Target crisp speech RMS (~0.18 ≈ -15 dBFS), up to 12x boost for quiet mics
+    const TARGET_RMS = 0.18
+    const MAX_GAIN = 12.0
+    const MIN_AUDIBLE_RMS = 0.002
 
-    const wavBuffer = encodePcm16Wav(samples, targetSampleRate, gain)
+    let appliedGain = 1.0
+    if (rms >= MIN_AUDIBLE_RMS && rms < TARGET_RMS) {
+      appliedGain = Math.min(MAX_GAIN, TARGET_RMS / rms)
+    }
+
+    const wavBuffer = encodePcm16WavWithSoftLimiter(samples, targetSampleRate, appliedGain)
     return {
       wavBlob: new Blob([wavBuffer], { type: 'audio/wav' }),
       rms,
+      appliedGain,
       durationSeconds: decoded.duration,
     }
   } finally {
@@ -57,7 +76,20 @@ export async function convertBlobToWav16k(blob: Blob): Promise<{
   }
 }
 
-function encodePcm16Wav(samples: Float32Array, sampleRate: number, gain: number): ArrayBuffer {
+function softLimit(sample: number): number {
+  const abs = Math.abs(sample)
+  if (abs <= 0.85) return sample
+  // Smooth hyperbolic compression above 0.85 to prevent harsh digital clipping
+  const sign = sample < 0 ? -1 : 1
+  const excess = (abs - 0.85) / 0.15
+  return sign * (0.85 + 0.14 * Math.tanh(excess))
+}
+
+function encodePcm16WavWithSoftLimiter(
+  samples: Float32Array,
+  sampleRate: number,
+  gain: number
+): ArrayBuffer {
   const dataBytes = samples.length * 2
   const buffer = new ArrayBuffer(44 + dataBytes)
   const view = new DataView(buffer)
@@ -66,20 +98,21 @@ function encodePcm16Wav(samples: Float32Array, sampleRate: number, gain: number)
   view.setUint32(4, 36 + dataBytes, true)
   writeAscii(view, 8, 'WAVE')
   writeAscii(view, 12, 'fmt ')
-  view.setUint32(16, 16, true) // PCM chunk size
-  view.setUint16(20, 1, true) // PCM format
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true) // PCM
   view.setUint16(22, 1, true) // mono
   view.setUint32(24, sampleRate, true)
-  view.setUint32(28, sampleRate * 2, true) // byte rate
-  view.setUint16(32, 2, true) // block align
-  view.setUint16(34, 16, true) // bits per sample
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
   writeAscii(view, 36, 'data')
   view.setUint32(40, dataBytes, true)
 
   let offset = 44
   for (let i = 0; i < samples.length; i++) {
-    const scaled = Math.max(-1, Math.min(1, samples[i] * gain))
-    view.setInt16(offset, scaled < 0 ? scaled * 0x8000 : scaled * 0x7fff, true)
+    const boosted = softLimit(samples[i] * gain)
+    const clamped = Math.max(-1, Math.min(1, boosted))
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true)
     offset += 2
   }
 

@@ -244,10 +244,10 @@ export function LiveVoiceSessionView({
         let uploadBlob = rawBlob
         let fileName = 'recording.wav'
 
-        // Convert to clean 16kHz mono PCM WAV + verify actual speech energy (prevents model hallucination on silence/corrupt WebM)
+        // Convert to clean, loudness-boosted 16kHz mono PCM WAV + verify actual speech energy
         try {
           const { wavBlob, rms } = await convertBlobToWav16k(rawBlob)
-          if (rms < 0.004) {
+          if (rms < 0.002) {
             setErrorBanner(
               'Âm lượng micro quá nhỏ hoặc bị im lặng. Hãy kiểm tra lại thiết bị trong "Test Mic" hoặc nói gần micro hơn.'
             )
