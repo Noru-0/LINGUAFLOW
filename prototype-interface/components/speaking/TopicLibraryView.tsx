@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
   BookOpen,
@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import type { SpeakingMode, SpeakingTopic, SpeakingTutorPersona } from '@/lib/speaking/domain/types'
+import { filterSpeakingTopics } from '@/lib/speaking/domain/recommendations'
 import {
   CATEGORY_LABELS,
   MODE_LABELS,
@@ -37,7 +38,7 @@ export function TopicLibraryView({
   onClearInitialTopic,
   onStartSession,
 }: TopicLibraryViewProps) {
-  const [topics, setTopics] = useState<SpeakingTopic[]>([])
+  const [allTopics, setAllTopics] = useState<SpeakingTopic[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedTopic, setSelectedTopic] = useState<SpeakingTopic | null>(initialSelectedTopic)
 
@@ -60,21 +61,14 @@ export function TopicLibraryView({
     }
   }, [initialSelectedTopic])
 
+  // Fetch topic catalog once on mount; filter instantaneously client-side without hammering DB
   useEffect(() => {
     const controller = new AbortController()
-    const params = new URLSearchParams()
-    if (q.trim()) params.set('q', q.trim())
-    if (category !== 'all') params.set('category', category)
-    if (level !== 'all') params.set('level', level)
-    if (mode !== 'all') params.set('mode', mode)
-    if (duration !== 'all') params.set('duration', duration)
-    if (status !== 'all') params.set('status', status)
-
     setLoading(true)
-    fetch(`/api/speaking/topics?${params.toString()}`, { signal: controller.signal })
+    fetch('/api/speaking/topics', { signal: controller.signal })
       .then((r) => r.json())
       .then((data) => {
-        setTopics(Array.isArray(data.topics) ? data.topics : [])
+        setAllTopics(Array.isArray(data.topics) ? data.topics : [])
         setLoading(false)
       })
       .catch((err) => {
@@ -85,7 +79,20 @@ export function TopicLibraryView({
       })
 
     return () => controller.abort()
-  }, [q, category, level, mode, duration, status])
+  }, [])
+
+  const topics = useMemo(
+    () =>
+      filterSpeakingTopics(allTopics, {
+        categoryId: category,
+        level,
+        mode,
+        durationBucket: duration,
+        status,
+        q,
+      }),
+    [allTopics, category, level, mode, duration, status, q]
+  )
 
   const toggleSense = (senseId: string) => {
     setSelectedSenseIds((prev) => {

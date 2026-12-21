@@ -31,6 +31,7 @@ import { getSpeakingLimits } from './providers'
 const globalForSpeakingInit = globalThis as unknown as {
   __lfSpeakingPgInitPromise?: Promise<void>
   __lfSpeakingPgReady?: boolean
+  __lfSpeakingTopicsCache?: { data: SpeakingTopic[]; expiresAt: number }
 }
 
 const PG_SPEAKING_DDL = `
@@ -245,6 +246,11 @@ export function getDefaultPreferences(userId: string): SpeakingUserPreferences {
 }
 
 export async function listSpeakingTopics(): Promise<SpeakingTopic[]> {
+  const cached = globalForSpeakingInit.__lfSpeakingTopicsCache
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data
+  }
+
   try {
     await ensureSpeakingTablesReady()
     const t = getTables()
@@ -262,7 +268,7 @@ export async function listSpeakingTopics(): Promise<SpeakingTopic[]> {
         promptsByTopic.set(p.topicId, list)
       }
 
-      return rows.map((r: any) => ({
+      const mapped: SpeakingTopic[] = rows.map((r: any) => ({
         id: r.id,
         slug: r.slug,
         title: r.title,
@@ -288,11 +294,21 @@ export async function listSpeakingTopics(): Promise<SpeakingTopic[]> {
           }
         }),
       }))
+
+      globalForSpeakingInit.__lfSpeakingTopicsCache = {
+        data: mapped,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+      }
+      return mapped
     }
   } catch (err) {
     console.warn('[SpeakingRepo] Reading speaking_topics fell back to starter seed:', err)
   }
 
+  globalForSpeakingInit.__lfSpeakingTopicsCache = {
+    data: STARTER_SPEAKING_TOPICS,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+  }
   return STARTER_SPEAKING_TOPICS
 }
 
@@ -885,8 +901,11 @@ export async function listOwnedAudioAssets(userId: string, sessionId?: string): 
   }))
 }
 
-export async function getSpeakingProgressAnalytics(userId: string) {
-  const sessions = await listUserSessions(userId, 100)
+export async function getSpeakingProgressAnalytics(
+  userId: string,
+  prefetchedSessions?: SpeakingSession[]
+) {
+  const sessions = prefetchedSessions ?? (await listUserSessions(userId, 100))
   const completed = sessions.filter((s) => s.status === 'completed')
   const totalMinutes = Math.round(
     completed.reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60
@@ -921,34 +940,91 @@ export async function getSpeakingProgressAnalytics(userId: string) {
     }
   }
 
-  // Gather feedback trends & recurring weaknesses
+  // Batched queries instead of N+1 loop to protect Supabase connection pool
   const recentCompleted = completed.slice(0, 12)
+  const recentIds = recentCompleted.map((s) => s.id)
   const feedbacks: Array<{ session: SpeakingSession; feedback: SpeakingFeedback }> = []
   const weaknessCounts = new Map<string, { criterion: string; observation: string; count: number }>()
   let targetSensesAttempted = 0
   let targetSensesUsedCorrectly = 0
 
-  for (const s of recentCompleted) {
-    const fb = await getSessionFeedback(s.id)
-    if (fb && fb.evaluationStatus === 'completed') {
-      feedbacks.push({ session: s, feedback: fb })
-      for (const item of fb.items) {
-        const key = `${item.criterion}::${item.observation.toLowerCase()}`
-        const existing = weaknessCounts.get(key)
-        if (existing) {
-          existing.count++
-        } else {
-          weaknessCounts.set(key, {
-            criterion: item.criterion,
-            observation: item.observation,
-            count: 1,
-          })
+  if (recentIds.length > 0) {
+    const t = getTables()
+    const [fbRows, senseRows] = await Promise.all([
+      db.select().from(t.speakingFeedback).where(inArray(t.speakingFeedback.sessionId, recentIds)),
+      db
+        .select()
+        .from(t.speakingSessionTargetSenses)
+        .where(inArray(t.speakingSessionTargetSenses.sessionId, recentIds)),
+    ])
+
+    const fbIds = (fbRows || []).map((f: any) => f.id)
+    const itemRows =
+      fbIds.length > 0
+        ? await db
+            .select()
+            .from(t.speakingFeedbackItems)
+            .where(inArray(t.speakingFeedbackItems.feedbackId, fbIds))
+        : []
+
+    const itemsByFb = new Map<string, any[]>()
+    for (const item of itemRows || []) {
+      const list = itemsByFb.get(item.feedbackId) || []
+      list.push(item)
+      itemsByFb.set(item.feedbackId, list)
+    }
+
+    const fbBySession = new Map<string, any>()
+    for (const fb of fbRows || []) {
+      fbBySession.set(fb.sessionId, fb)
+    }
+
+    for (const s of recentCompleted) {
+      const fb = fbBySession.get(s.id)
+      if (fb && fb.evaluationStatus === 'completed') {
+        const items = itemsByFb.get(fb.id) || []
+        feedbacks.push({
+          session: s,
+          feedback: {
+            id: fb.id,
+            sessionId: fb.sessionId,
+            rubricVersion: fb.rubricVersion,
+            overallEstimate: fb.overallEstimate ?? null,
+            estimateLabel: fb.estimateLabel || 'Practice estimate',
+            limitations: safeJsonParse<string[]>(fb.limitationsJson, []),
+            confidence: fb.confidence || 'medium',
+            summary: fb.summary,
+            strengths: safeJsonParse<string[]>(fb.strengthsJson, []),
+            improvements: safeJsonParse<string[]>(fb.improvementsJson, []),
+            criteriaSummaries: safeJsonParse<CriterionSummary[]>(fb.criteriaSummariesJson, []),
+            pronunciation: safeJsonParse<PronunciationAssessmentStatus>(fb.pronunciationJson, {
+              available: false,
+              reason: 'No validated audio assessment was run.',
+            }),
+            evaluationStatus: fb.evaluationStatus || 'completed',
+            errorMessage: fb.errorMessage ?? null,
+            items,
+            createdAt: fb.createdAt,
+          },
+        })
+        for (const item of items) {
+          const key = `${item.criterion}::${String(item.observation || '').toLowerCase()}`
+          const existing = weaknessCounts.get(key)
+          if (existing) {
+            existing.count++
+          } else {
+            weaknessCounts.set(key, {
+              criterion: item.criterion,
+              observation: item.observation,
+              count: 1,
+            })
+          }
         }
       }
     }
-    const senses = await getSessionTargetSenses(s.id)
-    targetSensesAttempted += senses.length
-    targetSensesUsedCorrectly += senses.filter((x) => x.outcome === 'used_correctly').length
+
+    targetSensesAttempted = (senseRows || []).length
+    targetSensesUsedCorrectly = (senseRows || []).filter((x: any) => x.outcome === 'used_correctly').length
   }
 
   const scoreTrend = feedbacks

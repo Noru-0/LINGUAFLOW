@@ -582,7 +582,7 @@ export function getDb(): any {
             prepare: false,
             fetch_types: false,
             ssl: 'require',
-            max: 5,
+            max: 10,
             connect_timeout: 10,
             idle_timeout: 20,
             max_lifetime: 60 * 5,

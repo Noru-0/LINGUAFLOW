@@ -16,13 +16,13 @@ export async function GET() {
   if (errorResponse) return errorResponse
 
   try {
-    const [topics, sessions, preferences, progress, suggestedSenses] = await Promise.all([
+    const [topics, sessions, preferences, suggestedSenses] = await Promise.all([
       listSpeakingTopics(),
       listUserSessions(user.userId, 50),
       getUserPreferences(user.userId),
-      getSpeakingProgressAnalytics(user.userId),
       fetchUserVocabularyCardsForSenses(user.userId, undefined, 8),
     ])
+    const progress = await getSpeakingProgressAnalytics(user.userId, sessions)
 
     const dailyTopic = recommendDailyTopic(topics, sessions, preferences.preferredLevel)
     const recentSessions = sessions.slice(0, 5)
