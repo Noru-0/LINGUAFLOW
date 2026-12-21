@@ -8,6 +8,7 @@ import type {
 import { GeminiConversationProvider } from './gemini-conversation-provider'
 import { GeminiEvaluationProvider } from './gemini-evaluation-provider'
 import { GeminiSpeechToTextProvider, type SpeechToTextProvider } from './gemini-stt-provider'
+import { GeminiTextToSpeechProvider, type TextToSpeechProvider } from './gemini-tts-provider'
 
 class BrowserChainedVoiceTokenProvider implements VoiceTokenProvider {
   readonly name = 'browser_web_speech'
@@ -55,6 +56,10 @@ export function getVoiceTokenProvider(): VoiceTokenProvider {
 
 export function getSpeechToTextProvider(): SpeechToTextProvider {
   return new GeminiSpeechToTextProvider()
+}
+
+export function getTextToSpeechProvider(): TextToSpeechProvider {
+  return new GeminiTextToSpeechProvider()
 }
 
 export function getSpeakingLimits() {

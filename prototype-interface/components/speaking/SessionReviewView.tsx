@@ -20,7 +20,7 @@ import {
   MODE_LABELS,
   type SpeakingSessionDetailData,
 } from './types'
-import { configureUtteranceWithVoice, getSavedVoiceSelection } from './voice-presets'
+import { getSavedVoiceSelection, playAiVoice } from './voice-presets'
 
 interface SessionReviewViewProps {
   selectedSessionId: string | null
@@ -93,11 +93,7 @@ export function SessionReviewView({
   }, [selectedSessionId])
 
   const speakTurn = (text: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-    window.speechSynthesis.cancel()
-    const u = new SpeechSynthesisUtterance(text)
-    configureUtteranceWithVoice(u, getSavedVoiceSelection(), 1.0)
-    window.speechSynthesis.speak(u)
+    void playAiVoice(text, getSavedVoiceSelection(), 1.0)
   }
 
   const handleRetryEvaluation = async () => {

@@ -31,10 +31,11 @@ import { convertBlobToWav16k } from './audio-wav'
 import { MicrophoneTestPanel } from './MicrophoneTestPanel'
 import {
   AI_VOICE_PRESETS,
-  configureUtteranceWithVoice,
   getEnglishSystemVoices,
   getSavedVoiceSelection,
+  playAiVoice,
   saveVoiceSelection,
+  stopAiVoice,
 } from './voice-presets'
 import { formatDuration, MODE_LABELS, PERSONA_LABELS } from './types'
 
@@ -196,12 +197,7 @@ export function LiveVoiceSessionView({
     } catch {}
 
     releaseMicHardware()
-
-    try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-      }
-    } catch {}
+    stopAiVoice()
   }, [releaseMicHardware])
 
   useEffect(() => {
@@ -217,31 +213,25 @@ export function LiveVoiceSessionView({
 
   const speakText = useCallback(
     (text: string, turnId?: string, overrideVoiceId?: string) => {
-      if (isSpeakerMuted || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      if (isSpeakerMuted || typeof window === 'undefined') {
         return
       }
-      try {
-        window.speechSynthesis.cancel()
-        const utterance = new SpeechSynthesisUtterance(text)
-        configureUtteranceWithVoice(
-          utterance,
-          overrideVoiceId || selectedVoiceId,
-          session?.voiceConfig?.rate || 1.0
-        )
-        utterance.onstart = () => setVoiceState('ai_speaking')
-        utterance.onend = () => {
-          setTtsFailedTurnId(null)
-          setVoiceState((prev) => (prev === 'ai_speaking' ? 'ready' : prev))
+      void playAiVoice(
+        text,
+        overrideVoiceId || selectedVoiceId,
+        session?.voiceConfig?.rate || 1.0,
+        {
+          onStart: () => setVoiceState('ai_speaking'),
+          onEnd: () => {
+            setTtsFailedTurnId(null)
+            setVoiceState((prev) => (prev === 'ai_speaking' ? 'ready' : prev))
+          },
+          onError: () => {
+            if (turnId) setTtsFailedTurnId(turnId)
+            setVoiceState('ready')
+          },
         }
-        utterance.onerror = () => {
-          if (turnId) setTtsFailedTurnId(turnId)
-          setVoiceState('ready')
-        }
-        window.speechSynthesis.speak(utterance)
-      } catch {
-        if (turnId) setTtsFailedTurnId(turnId)
-        setVoiceState('ready')
-      }
+      )
     },
     [isSpeakerMuted, selectedVoiceId, session?.voiceConfig?.rate]
   )
@@ -368,9 +358,7 @@ export function LiveVoiceSessionView({
     setShowMicTest(false)
 
     try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-      }
+      stopAiVoice()
 
       const audioConstraints: MediaTrackConstraints = {
         echoCancellation: true,
@@ -603,9 +591,7 @@ export function LiveVoiceSessionView({
     setIsPaused(nextPaused)
     if (nextPaused) {
       stopListening()
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel()
-      }
+      stopAiVoice()
       setVoiceState('paused')
     } else {
       setVoiceState('ready')
@@ -779,7 +765,7 @@ export function LiveVoiceSessionView({
                   }}
                   className="max-w-[195px] rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-xs font-semibold text-[var(--foreground)]"
                 >
-                  <optgroup label="Preset Tutor Voices">
+                  <optgroup label="Neural AI Voices (Expressive HD)">
                     {AI_VOICE_PRESETS.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.label}
@@ -813,9 +799,7 @@ export function LiveVoiceSessionView({
                   onClick={() => {
                     const next = !isSpeakerMuted
                     setIsSpeakerMuted(next)
-                    if (next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                      window.speechSynthesis.cancel()
-                    }
+                    if (next) stopAiVoice()
                   }}
                   aria-label={isSpeakerMuted ? 'Unmute tutor voice' : 'Mute tutor voice'}
                   title={isSpeakerMuted ? 'Unmute tutor voice' : 'Mute tutor voice'}

@@ -13,9 +13,9 @@ import {
 } from 'lucide-react'
 import {
   AI_VOICE_PRESETS,
-  configureUtteranceWithVoice,
   getEnglishSystemVoices,
   getSavedVoiceSelection,
+  playAiVoice,
   saveVoiceSelection,
 } from './voice-presets'
 import type {
@@ -86,11 +86,11 @@ export function SpeakingProgressView({
   }, [])
 
   const previewVoice = (voiceId: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
-    window.speechSynthesis.cancel()
-    const u = new SpeechSynthesisUtterance('Hello! Let us practice speaking English naturally today.')
-    configureUtteranceWithVoice(u, voiceId, speed)
-    window.speechSynthesis.speak(u)
+    void playAiVoice(
+      'Hello! Let us practice speaking English naturally today. Take your time and share your thoughts!',
+      voiceId,
+      speed
+    )
   }
 
   useEffect(() => {
@@ -347,7 +347,7 @@ export function SpeakingProgressView({
                 }}
                 className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3 py-2 text-sm text-[var(--foreground)]"
               >
-                <optgroup label="Preset Tutor Voices">
+                <optgroup label="Neural AI Voices (Expressive HD)">
                   {AI_VOICE_PRESETS.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.label}
