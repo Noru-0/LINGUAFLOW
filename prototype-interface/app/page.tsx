@@ -8208,9 +8208,7 @@ export default function Page() {
             }}
           />
         )}
-        {view === 'Speaking' && (
-          user?.role === 'admin' ? <SpeakingPractice /> : <FeatureLockScreen featureName="Speaking AI (Luyện nói)" setView={setView} />
-        )}
+        {view === 'Speaking' && <SpeakingPractice />}
         {view === 'Decks' && (
           <Decks
             onStartDeckReview={(deckId, deckTitle) => {

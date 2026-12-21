@@ -335,6 +335,166 @@ function getSqliteDb() {
       );
 
       CREATE INDEX IF NOT EXISTS idx_user_topic_stats_user ON user_topic_stats(user_id);
+
+      -- Speaking Module Tables (v1.0)
+      CREATE TABLE IF NOT EXISTS speaking_topics (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        category_id TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'general',
+        level_min TEXT NOT NULL DEFAULT 'B1',
+        level_max TEXT NOT NULL DEFAULT 'B2',
+        estimated_minutes INTEGER NOT NULL DEFAULT 6,
+        objectives_json TEXT NOT NULL DEFAULT '[]',
+        content_version TEXT NOT NULL DEFAULT '1.0.0',
+        is_published INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS speaking_topic_prompts (
+        id TEXT PRIMARY KEY,
+        topic_id TEXT NOT NULL,
+        prompt_text TEXT NOT NULL,
+        prompt_type TEXT NOT NULL DEFAULT 'main',
+        order_index INTEGER NOT NULL DEFAULT 0,
+        expected_response_seconds INTEGER DEFAULT 60,
+        metadata_json TEXT DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (topic_id) REFERENCES speaking_topics(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_speaking_topic_prompts_topic ON speaking_topic_prompts(topic_id, order_index);
+
+      CREATE TABLE IF NOT EXISTS speaking_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        topic_id TEXT,
+        topic_title TEXT,
+        mode TEXT NOT NULL DEFAULT 'general',
+        status TEXT NOT NULL DEFAULT 'created',
+        persona TEXT NOT NULL DEFAULT 'friendly',
+        voice_config_json TEXT NOT NULL DEFAULT '{}',
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        duration_seconds INTEGER NOT NULL DEFAULT 0,
+        provider TEXT NOT NULL DEFAULT 'browser_web_speech',
+        provider_session_id TEXT,
+        content_version TEXT NOT NULL DEFAULT '1.0.0',
+        retry_of_session_id TEXT,
+        retry_prompt_text TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_speaking_sessions_user_started ON speaking_sessions(user_id, started_at);
+
+      CREATE TABLE IF NOT EXISTS speaking_turns (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        sequence_number INTEGER NOT NULL,
+        speaker TEXT NOT NULL,
+        transcript_text TEXT NOT NULL,
+        transcript_status TEXT NOT NULL DEFAULT 'final',
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        audio_asset_id TEXT,
+        prompt_id TEXT,
+        metadata_json TEXT DEFAULT '{}',
+        FOREIGN KEY (session_id) REFERENCES speaking_sessions(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_speaking_turns_session_seq ON speaking_turns(session_id, sequence_number);
+
+      CREATE TABLE IF NOT EXISTS speaking_feedback (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL UNIQUE,
+        rubric_version TEXT NOT NULL,
+        overall_estimate REAL,
+        estimate_label TEXT NOT NULL DEFAULT 'Practice estimate',
+        limitations_json TEXT NOT NULL DEFAULT '[]',
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        summary TEXT NOT NULL,
+        strengths_json TEXT NOT NULL DEFAULT '[]',
+        improvements_json TEXT NOT NULL DEFAULT '[]',
+        criteria_summaries_json TEXT NOT NULL DEFAULT '[]',
+        pronunciation_json TEXT NOT NULL DEFAULT '{}',
+        evaluation_status TEXT NOT NULL DEFAULT 'completed',
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (session_id) REFERENCES speaking_sessions(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS speaking_feedback_items (
+        id TEXT PRIMARY KEY,
+        feedback_id TEXT NOT NULL,
+        criterion TEXT NOT NULL,
+        priority TEXT NOT NULL DEFAULT 'medium',
+        observation TEXT NOT NULL,
+        evidence_turn_id TEXT NOT NULL,
+        quote TEXT NOT NULL,
+        evidence_start_offset INTEGER,
+        evidence_end_offset INTEGER,
+        audio_start_ms INTEGER,
+        audio_end_ms INTEGER,
+        suggested_correction TEXT NOT NULL,
+        explanation TEXT NOT NULL,
+        practice_tip TEXT NOT NULL,
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        FOREIGN KEY (feedback_id) REFERENCES speaking_feedback(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_speaking_feedback_items_fb ON speaking_feedback_items(feedback_id);
+
+      CREATE TABLE IF NOT EXISTS speaking_session_target_senses (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        sense_id TEXT NOT NULL,
+        target_word TEXT NOT NULL,
+        intended_definition TEXT NOT NULL,
+        outcome TEXT NOT NULL DEFAULT 'not_used',
+        evidence_turn_id TEXT,
+        evidence_text TEXT,
+        explanation TEXT,
+        confidence TEXT NOT NULL DEFAULT 'low',
+        evaluation_version TEXT NOT NULL DEFAULT 'speaking-sense-eval-v1.0.0',
+        FOREIGN KEY (session_id) REFERENCES speaking_sessions(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_speaking_target_senses_session ON speaking_session_target_senses(session_id);
+
+      CREATE TABLE IF NOT EXISTS speaking_user_preferences (
+        user_id TEXT PRIMARY KEY,
+        default_persona TEXT NOT NULL DEFAULT 'friendly',
+        speaking_speed REAL NOT NULL DEFAULT 1.0,
+        correction_policy TEXT NOT NULL DEFAULT 'session_end',
+        daily_goal_minutes INTEGER NOT NULL DEFAULT 10,
+        preferred_level TEXT NOT NULL DEFAULT 'B1',
+        audio_storage_consent INTEGER NOT NULL DEFAULT 0,
+        audio_retention_days INTEGER NOT NULL DEFAULT 30,
+        show_transcript_default INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS speaking_audio_assets (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        turn_id TEXT,
+        storage_key TEXT NOT NULL,
+        mime_type TEXT NOT NULL DEFAULT 'audio/webm',
+        duration_seconds INTEGER NOT NULL DEFAULT 0,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        retention_expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (session_id) REFERENCES speaking_sessions(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_speaking_audio_user ON speaking_audio_assets(user_id, session_id);
     `)
     try {
       const colCountRow = sqlite.prepare('SELECT count(*) as count FROM collocations').get() as { count: number }

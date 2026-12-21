@@ -242,5 +242,147 @@ export const userTopicStats = pgTable('user_topic_stats', {
   updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
 })
 
+// ==========================================================
+// SPEAKING MODULE TABLES (v1.0)
+// ==========================================================
+
+export const speakingTopics = pgTable('speaking_topics', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  title: text('title').notNull(),
+  description: text('description').notNull(),
+  categoryId: text('category_id').notNull(),
+  mode: text('mode').notNull().default('general'),
+  levelMin: text('level_min').notNull().default('B1'),
+  levelMax: text('level_max').notNull().default('B2'),
+  estimatedMinutes: integer('estimated_minutes').notNull().default(6),
+  objectivesJson: text('objectives_json').notNull().default('[]'),
+  contentVersion: text('content_version').notNull().default('1.0.0'),
+  isPublished: boolean('is_published').notNull().default(true),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
+export const speakingTopicPrompts = pgTable('speaking_topic_prompts', {
+  id: text('id').primaryKey(),
+  topicId: text('topic_id').notNull().references(() => speakingTopics.id, { onDelete: 'cascade' }),
+  promptText: text('prompt_text').notNull(),
+  promptType: text('prompt_type').notNull().default('main'),
+  orderIndex: integer('order_index').notNull().default(0),
+  expectedResponseSeconds: integer('expected_response_seconds').default(60),
+  metadataJson: text('metadata_json').default('{}'),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
+export const speakingSessions = pgTable('speaking_sessions', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  topicId: text('topic_id'),
+  topicTitle: text('topic_title'),
+  mode: text('mode').notNull().default('general'),
+  status: text('status').notNull().default('created'),
+  persona: text('persona').notNull().default('friendly'),
+  voiceConfigJson: text('voice_config_json').notNull().default('{}'),
+  startedAt: text('started_at').notNull().$defaultFn(() => new Date().toISOString()),
+  endedAt: text('ended_at'),
+  durationSeconds: integer('duration_seconds').notNull().default(0),
+  provider: text('provider').notNull().default('browser_web_speech'),
+  providerSessionId: text('provider_session_id'),
+  contentVersion: text('content_version').notNull().default('1.0.0'),
+  retryOfSessionId: text('retry_of_session_id'),
+  retryPromptText: text('retry_prompt_text'),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
+export const speakingTurns = pgTable('speaking_turns', {
+  id: text('id').primaryKey(),
+  sessionId: text('session_id').notNull().references(() => speakingSessions.id, { onDelete: 'cascade' }),
+  sequenceNumber: integer('sequence_number').notNull(),
+  speaker: text('speaker').notNull(),
+  transcriptText: text('transcript_text').notNull(),
+  transcriptStatus: text('transcript_status').notNull().default('final'),
+  startedAt: text('started_at').notNull().$defaultFn(() => new Date().toISOString()),
+  endedAt: text('ended_at'),
+  audioAssetId: text('audio_asset_id'),
+  promptId: text('prompt_id'),
+  metadataJson: text('metadata_json').default('{}'),
+})
+
+export const speakingFeedback = pgTable('speaking_feedback', {
+  id: text('id').primaryKey(),
+  sessionId: text('session_id').notNull().unique().references(() => speakingSessions.id, { onDelete: 'cascade' }),
+  rubricVersion: text('rubric_version').notNull(),
+  overallEstimate: doublePrecision('overall_estimate'),
+  estimateLabel: text('estimate_label').notNull().default('Practice estimate'),
+  limitationsJson: text('limitations_json').notNull().default('[]'),
+  confidence: text('confidence').notNull().default('medium'),
+  summary: text('summary').notNull(),
+  strengthsJson: text('strengths_json').notNull().default('[]'),
+  improvementsJson: text('improvements_json').notNull().default('[]'),
+  criteriaSummariesJson: text('criteria_summaries_json').notNull().default('[]'),
+  pronunciationJson: text('pronunciation_json').notNull().default('{}'),
+  evaluationStatus: text('evaluation_status').notNull().default('completed'),
+  errorMessage: text('error_message'),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
+export const speakingFeedbackItems = pgTable('speaking_feedback_items', {
+  id: text('id').primaryKey(),
+  feedbackId: text('feedback_id').notNull().references(() => speakingFeedback.id, { onDelete: 'cascade' }),
+  criterion: text('criterion').notNull(),
+  priority: text('priority').notNull().default('medium'),
+  observation: text('observation').notNull(),
+  evidenceTurnId: text('evidence_turn_id').notNull(),
+  quote: text('quote').notNull(),
+  evidenceStartOffset: integer('evidence_start_offset'),
+  evidenceEndOffset: integer('evidence_end_offset'),
+  audioStartMs: integer('audio_start_ms'),
+  audioEndMs: integer('audio_end_ms'),
+  suggestedCorrection: text('suggested_correction').notNull(),
+  explanation: text('explanation').notNull(),
+  practiceTip: text('practice_tip').notNull(),
+  confidence: text('confidence').notNull().default('medium'),
+})
+
+export const speakingSessionTargetSenses = pgTable('speaking_session_target_senses', {
+  id: text('id').primaryKey(),
+  sessionId: text('session_id').notNull().references(() => speakingSessions.id, { onDelete: 'cascade' }),
+  senseId: text('sense_id').notNull(),
+  targetWord: text('target_word').notNull(),
+  intendedDefinition: text('intended_definition').notNull(),
+  outcome: text('outcome').notNull().default('not_used'),
+  evidenceTurnId: text('evidence_turn_id'),
+  evidenceText: text('evidence_text'),
+  explanation: text('explanation'),
+  confidence: text('confidence').notNull().default('low'),
+  evaluationVersion: text('evaluation_version').notNull().default('speaking-sense-eval-v1.0.0'),
+})
+
+export const speakingUserPreferences = pgTable('speaking_user_preferences', {
+  userId: text('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  defaultPersona: text('default_persona').notNull().default('friendly'),
+  speakingSpeed: doublePrecision('speaking_speed').notNull().default(1.0),
+  correctionPolicy: text('correction_policy').notNull().default('session_end'),
+  dailyGoalMinutes: integer('daily_goal_minutes').notNull().default(10),
+  preferredLevel: text('preferred_level').notNull().default('B1'),
+  audioStorageConsent: boolean('audio_storage_consent').notNull().default(false),
+  audioRetentionDays: integer('audio_retention_days').notNull().default(30),
+  showTranscriptDefault: boolean('show_transcript_default').notNull().default(true),
+  updatedAt: text('updated_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
+export const speakingAudioAssets = pgTable('speaking_audio_assets', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  sessionId: text('session_id').notNull().references(() => speakingSessions.id, { onDelete: 'cascade' }),
+  turnId: text('turn_id'),
+  storageKey: text('storage_key').notNull(),
+  mimeType: text('mime_type').notNull().default('audio/webm'),
+  durationSeconds: integer('duration_seconds').notNull().default(0),
+  sizeBytes: integer('size_bytes').notNull().default(0),
+  retentionExpiresAt: text('retention_expires_at').notNull(),
+  createdAt: text('created_at').notNull().$defaultFn(() => new Date().toISOString()),
+})
+
 
 

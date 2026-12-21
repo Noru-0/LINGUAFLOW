@@ -1,0 +1,425 @@
+'use client'
+
+import React, { useEffect, useState } from 'react'
+import {
+  ArrowLeft,
+  BookOpen,
+  Check,
+  Clock,
+  Mic,
+  Search,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react'
+import type { SpeakingMode, SpeakingTopic, SpeakingTutorPersona } from '@/lib/speaking/domain/types'
+import {
+  CATEGORY_LABELS,
+  MODE_LABELS,
+  PERSONA_LABELS,
+  type AvailableVocabSense,
+  type StartSessionOptions,
+} from './types'
+
+interface TopicLibraryViewProps {
+  initialSelectedTopic: SpeakingTopic | null
+  availableVocabSenses: AvailableVocabSense[]
+  defaultPersona: SpeakingTutorPersona
+  defaultConsent: boolean
+  onClearInitialTopic: () => void
+  onStartSession: (opts: StartSessionOptions) => void
+}
+
+export function TopicLibraryView({
+  initialSelectedTopic,
+  availableVocabSenses,
+  defaultPersona,
+  defaultConsent,
+  onClearInitialTopic,
+  onStartSession,
+}: TopicLibraryViewProps) {
+  const [topics, setTopics] = useState<SpeakingTopic[]>([])
+  const [loading, setLoading] = useState(true)
+  const [selectedTopic, setSelectedTopic] = useState<SpeakingTopic | null>(initialSelectedTopic)
+
+  // Filters
+  const [q, setQ] = useState('')
+  const [category, setCategory] = useState('all')
+  const [level, setLevel] = useState('all')
+  const [mode, setMode] = useState('all')
+  const [duration, setDuration] = useState('all')
+  const [status, setStatus] = useState('all')
+
+  // Session setup on topic detail
+  const [persona, setPersona] = useState<SpeakingTutorPersona>(defaultPersona)
+  const [selectedSenseIds, setSelectedSenseIds] = useState<string[]>([])
+  const [audioConsent, setAudioConsent] = useState<boolean>(defaultConsent)
+
+  useEffect(() => {
+    if (initialSelectedTopic) {
+      setSelectedTopic(initialSelectedTopic)
+    }
+  }, [initialSelectedTopic])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const params = new URLSearchParams()
+    if (q.trim()) params.set('q', q.trim())
+    if (category !== 'all') params.set('category', category)
+    if (level !== 'all') params.set('level', level)
+    if (mode !== 'all') params.set('mode', mode)
+    if (duration !== 'all') params.set('duration', duration)
+    if (status !== 'all') params.set('status', status)
+
+    setLoading(true)
+    fetch(`/api/speaking/topics?${params.toString()}`, { signal: controller.signal })
+      .then((r) => r.json())
+      .then((data) => {
+        setTopics(Array.isArray(data.topics) ? data.topics : [])
+        setLoading(false)
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') {
+          console.error('Error loading topics:', err)
+          setLoading(false)
+        }
+      })
+
+    return () => controller.abort()
+  }, [q, category, level, mode, duration, status])
+
+  const toggleSense = (senseId: string) => {
+    setSelectedSenseIds((prev) => {
+      if (prev.includes(senseId)) return prev.filter((id) => id !== senseId)
+      if (prev.length >= 6) return prev
+      return [...prev, senseId]
+    })
+  }
+
+  if (selectedTopic) {
+    return (
+      <div className="space-y-5">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedTopic(null)
+            onClearInitialTopic()
+          }}
+          className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-indigo-600"
+        >
+          <ArrowLeft className="h-4 w-4" /> Back to Topic Library
+        </button>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+            <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-700 border border-indigo-200">
+              {MODE_LABELS[selectedTopic.mode]}
+            </span>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-700">
+              {CATEGORY_LABELS[selectedTopic.categoryId] || selectedTopic.categoryId}
+            </span>
+            <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-700">
+              CEFR {selectedTopic.levelMin}–{selectedTopic.levelMax}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-3 py-1 text-slate-700">
+              <Clock className="h-3.5 w-3.5" /> ~{selectedTopic.estimatedMinutes} min
+            </span>
+          </div>
+
+          <h3 className="mt-3 text-2xl font-extrabold text-slate-900">{selectedTopic.title}</h3>
+          <p className="mt-2 text-sm text-slate-600 leading-relaxed">{selectedTopic.description}</p>
+
+          {/* Learning Objectives */}
+          <div className="mt-5 rounded-xl bg-slate-50 p-4 border border-slate-200">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">
+              Learning Objectives
+            </h4>
+            <ul className="mt-2 space-y-1.5 text-sm text-slate-700">
+              {selectedTopic.objectives.map((obj, idx) => (
+                <li key={idx} className="flex items-start gap-2">
+                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
+                  <span>{obj}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Conversation Prompts Preview */}
+          <div className="mt-5">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">
+              Planned Questions ({selectedTopic.prompts.length})
+            </h4>
+            <div className="space-y-2">
+              {selectedTopic.prompts.map((p, idx) => (
+                <div
+                  key={p.id}
+                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm text-slate-800 flex items-start gap-3"
+                >
+                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700">
+                    {idx + 1}
+                  </span>
+                  <div>
+                    <span className="text-[11px] font-bold uppercase text-slate-400 mr-2">
+                      {p.promptType.replace('_', ' ')}
+                    </span>
+                    <span>{p.promptText}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Tutor Persona Selection */}
+          <div className="mt-6">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">
+              AI Tutor Persona
+            </h4>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(Object.keys(PERSONA_LABELS) as SpeakingTutorPersona[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setPersona(key)}
+                  className={`rounded-xl border p-3 text-left transition ${
+                    persona === key
+                      ? 'border-indigo-500 bg-indigo-50/70'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="text-sm font-bold text-slate-900">{PERSONA_LABELS[key].name}</div>
+                  <div className="text-xs text-slate-500 mt-0.5">{PERSONA_LABELS[key].desc}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Optional Target Vocabulary Senses from User's Decks */}
+          {availableVocabSenses.length > 0 && (
+            <div className="mt-6">
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-slate-500">
+                  <BookOpen className="h-3.5 w-3.5 text-indigo-600" /> Target Vocabulary Senses (Optional, up to 6)
+                </h4>
+                <span className="text-xs font-semibold text-indigo-600">
+                  {selectedSenseIds.length} selected
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {availableVocabSenses.map((s) => {
+                  const active = selectedSenseIds.includes(s.senseId)
+                  return (
+                    <button
+                      key={s.senseId}
+                      type="button"
+                      onClick={() => toggleSense(s.senseId)}
+                      title={s.intendedDefinition}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300'
+                      }`}
+                    >
+                      {active && <Check className="h-3.5 w-3.5" />}
+                      <span>{s.term}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500">
+                Speaking evaluates exact sense usage in context without altering your SRS schedule.
+              </p>
+            </div>
+          )}
+
+          {/* Privacy & Audio Consent Notice */}
+          <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={audioConsent}
+                onChange={(e) => setAudioConsent(e.target.checked)}
+                className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-600"
+              />
+              <div className="text-xs text-slate-600 leading-relaxed">
+                <span className="font-bold text-slate-800 inline-flex items-center gap-1">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" /> Audio Privacy Notice:
+                </span>{' '}
+                Your voice is transcribed locally/in-browser and text transcripts are sent to the configured AI tutor for conversation and feedback. Raw audio is NOT stored unless you explicitly opt in here. You can delete audio anytime.
+              </div>
+            </label>
+          </div>
+
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                onStartSession({
+                  topicId: selectedTopic.id,
+                  mode: selectedTopic.mode,
+                  persona,
+                  targetSenseIds: selectedSenseIds,
+                  audioStorageConsent: audioConsent,
+                })
+              }
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-3 text-sm font-bold text-white shadow-sm hover:bg-indigo-700"
+            >
+              <Mic className="h-4 w-4" /> Start Speaking Session
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Search & Filter Controls */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="search"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Search topics, objectives, or scenarios..."
+            aria-label="Search speaking topics"
+            className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+          <select
+            aria-label="Filter by category"
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="all">All Categories</option>
+            {Object.entries(CATEGORY_LABELS).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by CEFR level"
+            value={level}
+            onChange={(e) => setLevel(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="all">All Levels</option>
+            {['A2', 'B1', 'B2', 'C1'].map((lvl) => (
+              <option key={lvl} value={lvl}>
+                CEFR {lvl}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by mode"
+            value={mode}
+            onChange={(e) => setMode(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="all">All Modes</option>
+            {(Object.keys(MODE_LABELS) as SpeakingMode[]).map((m) => (
+              <option key={m} value={m}>
+                {MODE_LABELS[m]}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by duration"
+            value={duration}
+            onChange={(e) => setDuration(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="all">Any Duration</option>
+            <option value="3-5">3–5 min</option>
+            <option value="5-10">5–10 min</option>
+            <option value="10-15">10–15 min</option>
+          </select>
+
+          <select
+            aria-label="Filter by status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700"
+          >
+            <option value="all">Any Status</option>
+            <option value="new">New</option>
+            <option value="in_progress">In Progress</option>
+            <option value="completed">Completed</option>
+            <option value="revisit">Revisit</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Topic Grid */}
+      {loading ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          Loading topics...
+        </div>
+      ) : topics.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          No topics match your current filters. Try resetting one of the filters.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {topics.map((topic) => (
+            <div
+              key={topic.id}
+              className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs hover:border-indigo-300 transition"
+            >
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-indigo-700">
+                      {MODE_LABELS[topic.mode]}
+                    </span>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-slate-600">
+                      {CATEGORY_LABELS[topic.categoryId] || topic.categoryId}
+                    </span>
+                  </div>
+                  <span className="text-slate-500">
+                    {topic.levelMin}–{topic.levelMax} · {topic.estimatedMinutes}m
+                  </span>
+                </div>
+
+                <h4 className="mt-2.5 text-base font-extrabold text-slate-900">{topic.title}</h4>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 line-clamp-2">
+                  {topic.description}
+                </p>
+              </div>
+
+              <div className="mt-4 flex items-center justify-between pt-3 border-t border-slate-100">
+                <span className="text-xs font-semibold text-slate-500 capitalize">
+                  {topic.userStatus === 'completed'
+                    ? `Completed (${topic.completedCount || 1}×)`
+                    : topic.userStatus || 'New'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTopic(topic)}
+                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onStartSession({ topicId: topic.id, mode: topic.mode })}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+                  >
+                    <Mic className="h-3.5 w-3.5" /> Practice
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
