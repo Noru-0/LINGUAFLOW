@@ -565,6 +565,11 @@ function getSqliteDb() {
   return drizzleSqlite(sqlite, { schema: sqliteSchema })
 }
 
+export function getPgClient(): any {
+  getDb()
+  return globalForDb.__lfPgClient || null
+}
+
 export function getDb(): any {
   if (!globalForDb.__lfDbInstance) {
     const connectionString = process.env.DATABASE_URL || process.env.SUPABASE_DATABASE_URL
