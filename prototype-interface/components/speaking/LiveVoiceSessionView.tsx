@@ -56,6 +56,8 @@ export function LiveVoiceSessionView({
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [isPaused, setIsPaused] = useState(false)
   const [isHoldingSpace, setIsHoldingSpace] = useState(false)
+  const [isTranscribing, setIsTranscribing] = useState(false)
+  const [liveMicLevel, setLiveMicLevel] = useState(0)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   const [ttsFailedTurnId, setTtsFailedTurnId] = useState<string | null>(null)
   const [finalizing, setFinalizing] = useState(false)
@@ -66,21 +68,20 @@ export function LiveVoiceSessionView({
   const [loadingHint, setLoadingHint] = useState(false)
   const [showMicTest, setShowMicTest] = useState(false)
 
-  const recognitionRef = useRef<any>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioChunksRef = useRef<Blob[]>([])
   const micStreamRef = useRef<MediaStream | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const meterRafRef = useRef<number | null>(null)
+  const recordStartedAtRef = useRef<number>(0)
   const transcriptEndRef = useRef<HTMLDivElement | null>(null)
-  const isListeningRef = useRef(false)
+
   const isHoldingRef = useRef(false)
-  const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const baseDraftBeforeHoldRef = useRef('')
-  const draftTextRef = useRef('')
+  const isRecordingRef = useRef(false)
   const voiceStateRef = useRef<VoiceConnectionState>('ready')
   const isPausedRef = useRef(false)
   const finalizingRef = useRef(false)
-
-  useEffect(() => {
-    draftTextRef.current = draftText
-  }, [draftText])
+  const isTranscribingRef = useRef(false)
 
   useEffect(() => {
     voiceStateRef.current = voiceState
@@ -93,6 +94,10 @@ export function LiveVoiceSessionView({
   useEffect(() => {
     finalizingRef.current = finalizing
   }, [finalizing])
+
+  useEffect(() => {
+    isTranscribingRef.current = isTranscribing
+  }, [isTranscribing])
 
   useEffect(() => {
     setTurns(initialTurns)
@@ -116,21 +121,17 @@ export function LiveVoiceSessionView({
     return () => clearInterval(timer)
   }, [session, isPaused, voiceState])
 
-  const cleanupVoiceResources = useCallback(() => {
-    isListeningRef.current = false
-    isHoldingRef.current = false
-    if (stopTimeoutRef.current) {
-      clearTimeout(stopTimeoutRef.current)
-      stopTimeoutRef.current = null
+  const releaseMicHardware = useCallback(() => {
+    if (meterRafRef.current) {
+      cancelAnimationFrame(meterRafRef.current)
+      meterRafRef.current = null
     }
-    setIsHoldingSpace(false)
+    setLiveMicLevel(0)
+
     try {
-      if (recognitionRef.current) {
-        recognitionRef.current.onresult = null
-        recognitionRef.current.onerror = null
-        recognitionRef.current.onend = null
-        recognitionRef.current.stop()
-        recognitionRef.current = null
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close()
+        audioCtxRef.current = null
       }
     } catch {}
 
@@ -140,13 +141,29 @@ export function LiveVoiceSessionView({
         micStreamRef.current = null
       }
     } catch {}
+  }, [])
+
+  const cleanupVoiceResources = useCallback(() => {
+    isHoldingRef.current = false
+    isRecordingRef.current = false
+    setIsHoldingSpace(false)
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.ondataavailable = null
+        mediaRecorderRef.current.onstop = null
+        mediaRecorderRef.current.stop()
+      }
+      mediaRecorderRef.current = null
+    } catch {}
+
+    releaseMicHardware()
 
     try {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel()
       }
     } catch {}
-  }, [])
+  }, [releaseMicHardware])
 
   useEffect(() => {
     return () => {
@@ -197,160 +214,197 @@ export function LiveVoiceSessionView({
     }
   }, [session, initialTurns, speakText])
 
+  const transcribeRecordedBlob = useCallback(
+    async (blob: Blob) => {
+      if (!session) return
+      setIsTranscribing(true)
+      setVoiceState('processing')
+      setErrorBanner(null)
+
+      try {
+        const formData = new FormData()
+        const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm'
+        formData.append('audio', blob, `recording.${ext}`)
+
+        const res = await fetch(`/api/speaking/sessions/${session.id}/transcribe`, {
+          method: 'POST',
+          body: formData,
+        })
+        const data = await res.json()
+        if (!res.ok) {
+          throw new Error(data?.error?.message || 'Không thể chuyển giọng nói thành văn bản.')
+        }
+
+        const text = typeof data.transcriptText === 'string' ? data.transcriptText.trim() : ''
+        if (!text) {
+          setErrorBanner(
+            'Không nghe rõ giọng nói trong đoạn thu vừa rồi. Hãy giữ Space lâu hơn và nói rõ hơn vào micro.'
+          )
+        } else {
+          setDraftText((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text))
+        }
+      } catch (err: any) {
+        setErrorBanner(
+          err?.message || 'Lỗi chuyển giọng nói thành văn bản. Bạn có thể thử nói lại hoặc gõ trực tiếp bên dưới.'
+        )
+      } finally {
+        setIsTranscribing(false)
+        setVoiceState('ready')
+      }
+    },
+    [session]
+  )
+
   const stopListening = useCallback(() => {
     isHoldingRef.current = false
     setIsHoldingSpace(false)
-    if (stopTimeoutRef.current) {
-      clearTimeout(stopTimeoutRef.current)
-    }
-    // Brief grace delay (250ms) so Chrome/Edge flushes final recognized words on release
-    stopTimeoutRef.current = setTimeout(() => {
-      stopTimeoutRef.current = null
-      if (isHoldingRef.current) return
-      isListeningRef.current = false
+
+    const recorder = mediaRecorderRef.current
+    if (recorder && recorder.state !== 'inactive') {
       try {
-        if (recognitionRef.current) {
-          recognitionRef.current.stop()
-        }
-      } catch {}
+        recorder.stop()
+      } catch {
+        isRecordingRef.current = false
+        releaseMicHardware()
+      }
+    } else {
+      isRecordingRef.current = false
+      releaseMicHardware()
       setVoiceState((prev) =>
         prev === 'user_listening' || prev === 'user_speaking' ? 'ready' : prev
       )
-    }, 250)
-  }, [])
+    }
+  }, [releaseMicHardware])
 
-  const startListening = useCallback(() => {
+  const startListening = useCallback(async () => {
     if (
       !session ||
       isPausedRef.current ||
       finalizingRef.current ||
-      voiceStateRef.current === 'processing'
+      isTranscribingRef.current ||
+      voiceStateRef.current === 'processing' ||
+      isRecordingRef.current
     ) {
       return
     }
 
-    if (stopTimeoutRef.current) {
-      clearTimeout(stopTimeoutRef.current)
-      stopTimeoutRef.current = null
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicPermission('unsupported')
+      setVoiceState('error')
+      setErrorBanner('Trình duyệt không hỗ trợ ghi âm micro. Bạn có thể gõ câu trả lời bên dưới.')
+      return
     }
 
     isHoldingRef.current = true
     setIsHoldingSpace(true)
     setErrorBanner(null)
-
-    if (isListeningRef.current) {
-      return
-    }
-
-    if (typeof window === 'undefined') return
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-    if (!SpeechRecognition) {
-      isHoldingRef.current = false
-      setIsHoldingSpace(false)
-      setMicPermission('unsupported')
-      setVoiceState('error')
-      setErrorBanner(
-        'Trình duyệt hiện tại không hỗ trợ Web Speech API (hãy dùng Chrome hoặc Edge), hoặc bạn có thể nhập trực tiếp vào ô văn bản bên dưới.'
-      )
-      return
-    }
+    setShowMicTest(false)
 
     try {
-      if ('speechSynthesis' in window) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel()
       }
 
-      const recognition = new SpeechRecognition()
-      recognition.continuous = true
-      recognition.interimResults = true
-      recognition.lang = session.voiceConfig?.lang || 'en-US'
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
 
-      baseDraftBeforeHoldRef.current = draftTextRef.current.trim()
-      isListeningRef.current = true
-      let receivedAnySpeech = false
+      // User released Space while getUserMedia was resolving — abort cleanly
+      if (!isHoldingRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        return
+      }
 
-      recognition.onstart = () => {
-        setMicPermission('granted')
-        setVoiceState('user_listening')
-      }
-      recognition.onresult = (event: any) => {
-        receivedAnySpeech = true
-        setVoiceState('user_speaking')
-        let spokenChunk = ''
-        for (let i = 0; i < event.results.length; i++) {
-          spokenChunk += event.results[i][0].transcript
-        }
-        const prefix = baseDraftBeforeHoldRef.current
-        const combined = prefix ? `${prefix} ${spokenChunk.trim()}` : spokenChunk.trim()
-        setDraftText(combined)
-      }
-      recognition.onerror = (event: any) => {
-        isListeningRef.current = false
-        isHoldingRef.current = false
-        setIsHoldingSpace(false)
-        recognitionRef.current = null
+      micStreamRef.current = stream
+      setMicPermission('granted')
+      isRecordingRef.current = true
+      recordStartedAtRef.current = Date.now()
+      setVoiceState('user_listening')
 
-        const code = event?.error
-        if (code === 'not-allowed' || code === 'service-not-allowed') {
-          setMicPermission('denied')
-          setVoiceState('error')
-          setErrorBanner(
-            'Trình duyệt đã chặn quyền micro. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ để cho phép Microphone, hoặc gõ câu trả lời bên dưới.'
-          )
-        } else if (code === 'audio-capture') {
-          setVoiceState('error')
-          setErrorBanner(
-            'Không tìm thấy micro đang hoạt động. Kiểm tra lại thiết bị ghi âm hoặc gõ câu trả lời bên dưới.'
-          )
-        } else if (code === 'network') {
-          setVoiceState('error')
-          setErrorBanner(
-            'Dịch vụ nhận diện giọng nói của trình duyệt gặp lỗi mạng (Brave/mạng chặn Google Speech). Hãy thử Chrome/Edge hoặc gõ trực tiếp bên dưới.'
-          )
-        } else if (code === 'no-speech') {
-          setVoiceState('ready')
-          setErrorBanner(
-            'Không nghe thấy giọng nói. Hãy giữ phím Space lâu hơn một chút trong lúc nói rõ vào micro.'
-          )
-        } else if (code !== 'aborted') {
-          setVoiceState('ready')
-          setErrorBanner(`Lỗi nhận diện giọng nói (${code || 'unknown'}). Bạn có thể thử lại hoặc gõ bên dưới.`)
-        } else {
-          setVoiceState('ready')
-        }
-      }
-      recognition.onend = () => {
-        isListeningRef.current = false
-        recognitionRef.current = null
-        if (!isHoldingRef.current) {
-          setIsHoldingSpace(false)
-          setVoiceState((prev) =>
-            prev === 'user_listening' || prev === 'user_speaking' ? 'ready' : prev
-          )
-          if (!receivedAnySpeech && !draftTextRef.current.trim()) {
-            setErrorBanner(
-              'Chưa nhận diện được chữ nào. Hãy giữ Space và nói tiếng Anh rõ hơn (hoặc bấm "Check Mic" để kiểm tra micro).'
-            )
+      // Live audio level meter so user immediately sees mic capturing voice
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+        const ctx = new AudioCtx()
+        audioCtxRef.current = ctx
+        const source = ctx.createMediaStreamSource(stream)
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = 256
+        source.connect(analyser)
+        const data = new Uint8Array(analyser.frequencyBinCount)
+
+        const updateMeter = () => {
+          if (!isRecordingRef.current) return
+          analyser.getByteTimeDomainData(data)
+          let sum = 0
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128
+            sum += v * v
           }
+          const level = Math.min(100, Math.round(Math.sqrt(sum / data.length) * 320))
+          setLiveMicLevel(level)
+          if (level >= 10) {
+            setVoiceState('user_speaking')
+          }
+          meterRafRef.current = requestAnimationFrame(updateMeter)
+        }
+        updateMeter()
+      } catch {}
+
+      audioChunksRef.current = []
+      const preferredMime =
+        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
+            ? 'audio/webm'
+            : ''
+
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream)
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          audioChunksRef.current.push(e.data)
         }
       }
 
-      recognitionRef.current = recognition
-      // Start synchronously inside user gesture so browser never blocks or races with getUserMedia
-      recognition.start()
-    } catch (err: any) {
-      isListeningRef.current = false
-      isHoldingRef.current = false
-      setIsHoldingSpace(false)
-      setVoiceState('error')
-      setErrorBanner(
-        `Không thể khởi động micro (${err?.message || 'error'}). Bạn có thể gõ câu trả lời trực tiếp bên dưới.`
-      )
-    }
-  }, [session])
+      recorder.onstop = () => {
+        const elapsedMs = Date.now() - recordStartedAtRef.current
+        const mimeType = recorder.mimeType || 'audio/webm'
+        const blob = new Blob(audioChunksRef.current, { type: mimeType })
+        audioChunksRef.current = []
+        mediaRecorderRef.current = null
+        isRecordingRef.current = false
+        releaseMicHardware()
 
-  // Push-to-Talk: Hold Space to speak, release Space to stop
+        if (elapsedMs < 300 || blob.size < 400) {
+          setVoiceState('ready')
+          setErrorBanner('Đoạn thu âm quá ngắn. Hãy giữ phím Space trong suốt lúc bạn nói câu trả lời.')
+          return
+        }
+
+        void transcribeRecordedBlob(blob)
+      }
+
+      mediaRecorderRef.current = recorder
+      recorder.start(150)
+    } catch (err: any) {
+      isHoldingRef.current = false
+      isRecordingRef.current = false
+      setIsHoldingSpace(false)
+      releaseMicHardware()
+      if (err?.name === 'NotAllowedError') {
+        setMicPermission('denied')
+        setVoiceState('error')
+        setErrorBanner(
+          'Quyền micro bị từ chối. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ để cho phép Microphone, hoặc gõ bên dưới.'
+        )
+      } else {
+        setVoiceState('error')
+        setErrorBanner(`Không thể mở micro (${err?.message || 'error'}). Hãy bấm "Test Mic" để kiểm tra thiết bị.`)
+      }
+    }
+  }, [session, releaseMicHardware, transcribeRecordedBlob])
+
+  // Push-to-Talk: Hold Space to speak, release Space to stop & transcribe
   useEffect(() => {
     if (!session) return
 
@@ -376,7 +430,7 @@ export function LiveVoiceSessionView({
     }
 
     const handleWindowBlur = () => {
-      if (isListeningRef.current) stopListening()
+      if (isHoldingRef.current || isRecordingRef.current) stopListening()
     }
 
     window.addEventListener('keydown', handleKeyDown)
@@ -390,12 +444,12 @@ export function LiveVoiceSessionView({
   }, [session, startListening, stopListening])
 
   const submitAnswer = async (inputMethod: 'voice' | 'text' = 'voice') => {
-    if (!session || finalizing) return
+    if (!session || finalizing || isTranscribing) return
     stopListening()
 
     const text = draftText.trim()
     if (!text) {
-      setErrorBanner('Hold Space to speak or type your response before sending.')
+      setErrorBanner('Hãy giữ phím Space để nói hoặc gõ câu trả lời trước khi gửi.')
       return
     }
 
@@ -424,7 +478,7 @@ export function LiveVoiceSessionView({
       if (data.aiTurn) appended.push(data.aiTurn)
       setTurns((prev) => [...prev, ...appended])
       setDraftText('')
-      setHintText(null) // Clear previous question's hint on new turn
+      setHintText(null)
 
       if (data.shouldWrapUp) {
         setShouldWrapUp(true)
@@ -605,7 +659,7 @@ export function LiveVoiceSessionView({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Conversation Stage */}
         <div className="space-y-4 lg:col-span-8">
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs space-y-4">
+          <div className="space-y-4 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
             {/* Voice Status Strip */}
             <div
               role="status"
@@ -617,10 +671,10 @@ export function LiveVoiceSessionView({
                   className={`inline-flex h-2.5 w-2.5 rounded-full ${
                     isListeningNow
                       ? 'bg-rose-500'
-                      : voiceState === 'ai_speaking'
-                        ? 'bg-indigo-500'
-                        : voiceState === 'processing'
-                          ? 'bg-amber-500'
+                      : isTranscribing || voiceState === 'processing'
+                        ? 'bg-amber-500'
+                        : voiceState === 'ai_speaking'
+                          ? 'bg-indigo-500'
                           : voiceState === 'error'
                             ? 'bg-rose-600'
                             : 'bg-emerald-500'
@@ -628,10 +682,15 @@ export function LiveVoiceSessionView({
                   aria-hidden="true"
                 />
                 <span className="text-xs font-extrabold uppercase tracking-wide text-[var(--foreground)]">
-                  {isListeningNow ? 'Listening' : stateMeta.label}
+                  {isListeningNow ? 'Recording' : isTranscribing ? 'Transcribing' : stateMeta.label}
                 </span>
                 <span className="text-xs text-[var(--muted)]">
-                  — {isListeningNow ? 'Release Space when finished speaking.' : 'Hold Space to speak, or type below.'}
+                  —{' '}
+                  {isListeningNow
+                    ? 'Đang thu âm — thả Space để chuyển thành chữ.'
+                    : isTranscribing
+                      ? 'Đang chuyển giọng nói của bạn thành văn bản...'
+                      : 'Giữ Space để nói, hoặc gõ bên dưới.'}
                 </span>
               </div>
 
@@ -690,7 +749,7 @@ export function LiveVoiceSessionView({
                   <button
                     type="button"
                     onClick={() => speakText(lastAiTurn.transcriptText, lastAiTurn.id)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
                   >
                     <Volume2 className="h-3.5 w-3.5" /> Listen
                   </button>
@@ -736,14 +795,14 @@ export function LiveVoiceSessionView({
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border)] bg-[var(--bg-card-secondary)] px-4 py-5 text-center">
               <button
                 type="button"
-                disabled={isPaused || voiceState === 'processing' || finalizing}
+                disabled={isPaused || isTranscribing || voiceState === 'processing' || finalizing}
                 onPointerDown={(e) => {
                   e.preventDefault()
                   void startListening()
                 }}
                 onPointerUp={() => stopListening()}
                 onPointerLeave={() => {
-                  if (isListeningRef.current) stopListening()
+                  if (isHoldingRef.current) stopListening()
                 }}
                 onPointerCancel={() => stopListening()}
                 aria-pressed={isListeningNow}
@@ -751,15 +810,36 @@ export function LiveVoiceSessionView({
                 className={`group relative flex h-16 w-16 select-none items-center justify-center rounded-full text-white shadow-md transition-all focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--primary)] disabled:opacity-50 ${
                   isListeningNow
                     ? 'scale-105 bg-rose-600 ring-8 ring-rose-500/25'
-                    : 'bg-[var(--primary)] hover:opacity-95'
+                    : isTranscribing
+                      ? 'bg-amber-500'
+                      : 'bg-[var(--primary)] hover:opacity-95'
                 }`}
               >
-                <Mic className="h-7 w-7" />
+                {isTranscribing ? (
+                  <Loader2 className="h-7 w-7 animate-spin" />
+                ) : (
+                  <Mic className="h-7 w-7" />
+                )}
               </button>
+
+              {/* Live volume meter while holding Space */}
+              {isListeningNow && (
+                <div className="mt-3 w-48 overflow-hidden rounded-full border border-[var(--border)] bg-[var(--card)] h-2">
+                  <div
+                    className="h-full bg-rose-500 transition-all duration-75"
+                    style={{ width: `${Math.max(8, liveMicLevel)}%` }}
+                  />
+                </div>
+              )}
+
               <div className="mt-3 text-sm font-bold text-[var(--foreground)]">
                 {isListeningNow ? (
                   <span className="text-rose-600 dark:text-rose-400">
-                    Recording... Release Space to stop
+                    Đang thu âm... Thả Space để chuyển thành văn bản
+                  </span>
+                ) : isTranscribing ? (
+                  <span className="text-amber-600 dark:text-amber-400">
+                    Đang nhận diện giọng nói...
                   </span>
                 ) : (
                   <span>
@@ -772,7 +852,7 @@ export function LiveVoiceSessionView({
                 )}
               </div>
               <p className="mt-1 text-xs text-[var(--muted)]">
-                Your speech transcribes live below. Review or edit, then send your turn.
+                Giữ Space trong suốt lúc nói, thả ra để tự động phiên âm vào ô bên dưới, sau đó bấm Send.
               </p>
             </div>
 
@@ -788,14 +868,14 @@ export function LiveVoiceSessionView({
                   }
                 }}
                 rows={2}
-                placeholder="Spoken transcript appears here — or type directly as fallback (Ctrl+Enter to send)."
+                placeholder="Văn bản phiên âm sẽ hiện ở đây — hoặc gõ trực tiếp (Ctrl+Enter để gửi)."
                 aria-label="Your spoken or typed response"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3.5 py-2.5 text-sm text-[var(--foreground)] placeholder:text-[var(--muted)] focus:border-[var(--primary)] focus:bg-[var(--card)] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => void submitAnswer(micPermission === 'granted' ? 'voice' : 'text')}
-                disabled={!draftText.trim() || voiceState === 'processing' || isPaused}
+                disabled={!draftText.trim() || isTranscribing || voiceState === 'processing' || isPaused}
                 className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-5 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-50"
               >
                 {voiceState === 'processing' ? (
@@ -875,7 +955,7 @@ export function LiveVoiceSessionView({
               type="button"
               onClick={handleRequestHint}
               disabled={loadingHint || isPaused || finalizing}
-              className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-bold text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 disabled:opacity-50"
+              className="mt-3.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs font-bold text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-300"
             >
               {loadingHint ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -907,15 +987,25 @@ export function LiveVoiceSessionView({
           )}
 
           {/* Quick Shortcuts Guide */}
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-xs text-xs text-[var(--muted)] space-y-1.5">
+          <div className="space-y-1.5 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 text-xs text-[var(--muted)] shadow-xs">
             <div className="font-bold text-[var(--foreground)]">Quick Controls</div>
             <div>
-              • Hold <kbd className="rounded border border-[var(--border)] bg-[var(--bg-card-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--foreground)]">Space</kbd> to record voice
+              • Hold{' '}
+              <kbd className="rounded border border-[var(--border)] bg-[var(--bg-card-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
+                Space
+              </kbd>{' '}
+              to record voice
             </div>
             <div>
-              • Press <kbd className="rounded border border-[var(--border)] bg-[var(--bg-card-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--foreground)]">Ctrl+Enter</kbd> to send answer
+              • Press{' '}
+              <kbd className="rounded border border-[var(--border)] bg-[var(--bg-card-secondary)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
+                Ctrl+Enter
+              </kbd>{' '}
+              to send answer
             </div>
-            <div>• Click <strong className="text-[var(--foreground)]">Get Hint</strong> anytime for text ideas</div>
+            <div>
+              • Click <strong className="text-[var(--foreground)]">Get Hint</strong> anytime for text ideas
+            </div>
           </div>
         </div>
       </div>
