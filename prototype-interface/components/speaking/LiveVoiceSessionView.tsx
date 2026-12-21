@@ -27,6 +27,7 @@ import type {
   VoiceConnectionState,
 } from '@/lib/speaking/domain/types'
 import { getVoiceStateLabel } from '@/lib/speaking/domain/state-machine'
+import { convertBlobToWav16k } from './audio-wav'
 import { MicrophoneTestPanel } from './MicrophoneTestPanel'
 import { formatDuration, MODE_LABELS, PERSONA_LABELS } from './types'
 
@@ -67,6 +68,9 @@ export function LiveVoiceSessionView({
   const [hintText, setHintText] = useState<string | null>(null)
   const [loadingHint, setLoadingHint] = useState(false)
   const [showMicTest, setShowMicTest] = useState(false)
+  const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>('')
+  const [lastRecordingUrl, setLastRecordingUrl] = useState<string | null>(null)
+  const draftTextareaRef = useRef<HTMLTextAreaElement | null>(null)
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const audioChunksRef = useRef<Blob[]>([])
@@ -98,6 +102,21 @@ export function LiveVoiceSessionView({
   useEffect(() => {
     isTranscribingRef.current = isTranscribing
   }, [isTranscribing])
+
+  // Auto-expand draft textarea to show full text without internal scrollbar
+  useEffect(() => {
+    const el = draftTextareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.max(120, el.scrollHeight)}px`
+  }, [draftText])
+
+  // Revoke object URL on change/unmount
+  useEffect(() => {
+    return () => {
+      if (lastRecordingUrl) URL.revokeObjectURL(lastRecordingUrl)
+    }
+  }, [lastRecordingUrl])
 
   useEffect(() => {
     setTurns(initialTurns)
@@ -215,16 +234,41 @@ export function LiveVoiceSessionView({
   }, [session, initialTurns, speakText])
 
   const transcribeRecordedBlob = useCallback(
-    async (blob: Blob) => {
+    async (rawBlob: Blob) => {
       if (!session) return
       setIsTranscribing(true)
       setVoiceState('processing')
       setErrorBanner(null)
 
       try {
+        let uploadBlob = rawBlob
+        let fileName = 'recording.wav'
+
+        // Convert to clean 16kHz mono PCM WAV + verify actual speech energy (prevents model hallucination on silence/corrupt WebM)
+        try {
+          const { wavBlob, rms } = await convertBlobToWav16k(rawBlob)
+          if (rms < 0.004) {
+            setErrorBanner(
+              'Âm lượng micro quá nhỏ hoặc bị im lặng. Hãy kiểm tra lại thiết bị trong "Test Mic" hoặc nói gần micro hơn.'
+            )
+            return
+          }
+          uploadBlob = wavBlob
+          fileName = 'recording.wav'
+        } catch {
+          // Fallback to raw blob if browser cannot decodeAudioData
+          fileName = rawBlob.type.includes('mp4') ? 'recording.m4a' : 'recording.webm'
+        }
+
+        // Save local preview URL so user can replay what the mic actually captured
+        const previewUrl = URL.createObjectURL(uploadBlob)
+        setLastRecordingUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev)
+          return previewUrl
+        })
+
         const formData = new FormData()
-        const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm'
-        formData.append('audio', blob, `recording.${ext}`)
+        formData.append('audio', uploadBlob, fileName)
 
         const res = await fetch(`/api/speaking/sessions/${session.id}/transcribe`, {
           method: 'POST',
@@ -238,7 +282,7 @@ export function LiveVoiceSessionView({
         const text = typeof data.transcriptText === 'string' ? data.transcriptText.trim() : ''
         if (!text) {
           setErrorBanner(
-            'Không nghe rõ giọng nói trong đoạn thu vừa rồi. Hãy giữ Space lâu hơn và nói rõ hơn vào micro.'
+            'Không nghe rõ giọng nói trong đoạn thu vừa rồi. Bạn có thể bấm nghe lại bản thu bên dưới hoặc giữ Space nói lại.'
           )
         } else {
           setDraftText((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text))
@@ -305,7 +349,14 @@ export function LiveVoiceSessionView({
         window.speechSynthesis.cancel()
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+        ...(selectedMicDeviceId ? { deviceId: { exact: selectedMicDeviceId } } : {}),
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints })
 
       // User released Space while getUserMedia was resolving — abort cleanly
       if (!isHoldingRef.current) {
@@ -385,7 +436,8 @@ export function LiveVoiceSessionView({
       }
 
       mediaRecorderRef.current = recorder
-      recorder.start(150)
+      // Record as one unfragmented container (no timeslice) for clean WAV conversion
+      recorder.start()
     } catch (err: any) {
       isHoldingRef.current = false
       isRecordingRef.current = false
@@ -402,7 +454,7 @@ export function LiveVoiceSessionView({
         setErrorBanner(`Không thể mở micro (${err?.message || 'error'}). Hãy bấm "Test Mic" để kiểm tra thiết bị.`)
       }
     }
-  }, [session, releaseMicHardware, transcribeRecordedBlob])
+  }, [session, selectedMicDeviceId, releaseMicHardware, transcribeRecordedBlob])
 
   // Push-to-Talk: Hold Space to speak, release Space to stop & transcribe
   useEffect(() => {
@@ -731,6 +783,8 @@ export function LiveVoiceSessionView({
             {/* Interactive Microphone Test Panel */}
             {showMicTest && (
               <MicrophoneTestPanel
+                selectedDeviceId={selectedMicDeviceId}
+                onSelectDevice={setSelectedMicDeviceId}
                 onClose={() => setShowMicTest(false)}
                 onMicVerified={() => {
                   setMicPermission('granted')
@@ -856,9 +910,10 @@ export function LiveVoiceSessionView({
               </p>
             </div>
 
-            {/* Draft Response + Send */}
-            <div className="flex flex-col gap-2 sm:flex-row">
+            {/* Draft Response + Send (Full auto-expanding box, no inner scrollbar) */}
+            <div className="space-y-2.5">
               <textarea
+                ref={draftTextareaRef}
                 value={draftText}
                 onChange={(e) => setDraftText(e.target.value)}
                 onKeyDown={(e) => {
@@ -867,51 +922,67 @@ export function LiveVoiceSessionView({
                     void submitAnswer('text')
                   }
                 }}
-                rows={2}
-                placeholder="Văn bản phiên âm sẽ hiện ở đây — hoặc gõ trực tiếp (Ctrl+Enter để gửi)."
+                rows={4}
+                placeholder="Văn bản phiên âm sẽ hiện đầy đủ ở đây — hoặc gõ trực tiếp (Ctrl+Enter để gửi)."
                 aria-label="Your spoken or typed response"
-                className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3.5 py-2.5 text-sm text-[var(--foreground)] placeholder:text-[var(--muted)] focus:border-[var(--primary)] focus:bg-[var(--card)] focus:outline-none"
+                className="min-h-[120px] w-full resize-none overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-4 py-3 text-[15px] leading-relaxed text-[var(--foreground)] placeholder:text-[var(--muted)] focus:border-[var(--primary)] focus:bg-[var(--card)] focus:outline-none"
               />
-              <button
-                type="button"
-                onClick={() => void submitAnswer(micPermission === 'granted' ? 'voice' : 'text')}
-                disabled={!draftText.trim() || isTranscribing || voiceState === 'processing' || isPaused}
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-5 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-50"
-              >
-                {voiceState === 'processing' ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {lastRecordingUrl ? (
+                  <div className="flex items-center gap-2 text-xs text-[var(--muted)]">
+                    <span className="font-semibold">Bản thu gần nhất:</span>
+                    <audio controls src={lastRecordingUrl} className="h-8 max-w-[230px]" />
+                  </div>
                 ) : (
-                  <Send className="h-4 w-4" />
+                  <span className="text-xs text-[var(--muted)]">
+                    {draftText.trim()
+                      ? `${draftText.trim().split(/\s+/).filter(Boolean).length} từ`
+                      : 'Giữ Space để thu âm câu trả lời'}
+                  </span>
                 )}
-                Send
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => void submitAnswer(micPermission === 'granted' ? 'voice' : 'text')}
+                  disabled={!draftText.trim() || isTranscribing || voiceState === 'processing' || isPaused}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-6 py-2.5 text-sm font-bold text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  {voiceState === 'processing' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  Send Turn
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Conversation Transcript */}
+          {/* Conversation Transcript (Full display without inner scrollbar) */}
           {showTranscript && (
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xs">
               <h4 className="mb-3 text-xs font-bold uppercase tracking-wide text-[var(--muted)]">
                 Conversation Transcript ({turns.length} turns)
               </h4>
-              <div className="max-h-64 space-y-2.5 overflow-y-auto pr-1">
+              <div className="space-y-3">
                 {turns.map((turn) => (
                   <div
                     key={turn.id}
                     className={`flex ${turn.speaker === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm ${
+                      className={`max-w-[90%] rounded-2xl px-4 py-3 text-[15px] ${
                         turn.speaker === 'user'
                           ? 'bg-[var(--primary)] text-white'
                           : 'border border-[var(--border)] bg-[var(--bg-card-secondary)] text-[var(--foreground)]'
                       }`}
                     >
-                      <div className="mb-0.5 flex items-center justify-between gap-3 text-[10px] font-bold uppercase opacity-75">
+                      <div className="mb-1 flex items-center justify-between gap-3 text-[10px] font-bold uppercase opacity-75">
                         <span>{turn.speaker === 'user' ? 'You' : 'AI Tutor'}</span>
                         <span>#{turn.sequenceNumber}</span>
                       </div>
-                      <p className="leading-relaxed">{turn.transcriptText}</p>
+                      <p className="whitespace-pre-wrap leading-relaxed">{turn.transcriptText}</p>
                     </div>
                   </div>
                 ))}

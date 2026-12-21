@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Mic, MicOff, Play, RefreshCw, Square, Volume2, X } from 'lucide-react'
 
 interface MicrophoneTestPanelProps {
+  selectedDeviceId?: string
+  onSelectDevice?: (deviceId: string) => void
   onClose: () => void
   onMicVerified?: () => void
 }
@@ -13,9 +15,14 @@ interface AudioDeviceOption {
   label: string
 }
 
-export function MicrophoneTestPanel({ onClose, onMicVerified }: MicrophoneTestPanelProps) {
+export function MicrophoneTestPanel({
+  selectedDeviceId: externalDeviceId,
+  onSelectDevice,
+  onClose,
+  onMicVerified,
+}: MicrophoneTestPanelProps) {
   const [devices, setDevices] = useState<AudioDeviceOption[]>([])
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('')
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(externalDeviceId || '')
   const [isTesting, setIsTesting] = useState(false)
   const [volumeLevel, setVolumeLevel] = useState(0) // 0..100
   const [peakDetected, setPeakDetected] = useState(false)
@@ -90,9 +97,10 @@ export function MicrophoneTestPanel({ onClose, onMicVerified }: MicrophoneTestPa
       setDevices(inputs)
       if (!selectedDeviceId && inputs.length > 0) {
         setSelectedDeviceId(inputs[0].deviceId)
+        onSelectDevice?.(inputs[0].deviceId)
       }
     } catch {}
-  }, [selectedDeviceId])
+  }, [selectedDeviceId, onSelectDevice])
 
   useEffect(() => {
     void loadAudioDevices()
@@ -269,7 +277,10 @@ export function MicrophoneTestPanel({ onClose, onMicVerified }: MicrophoneTestPa
         <select
           aria-label="Select microphone device"
           value={selectedDeviceId}
-          onChange={(e) => setSelectedDeviceId(e.target.value)}
+          onChange={(e) => {
+            setSelectedDeviceId(e.target.value)
+            onSelectDevice?.(e.target.value)
+          }}
           className="min-w-0 flex-1 rounded-xl border border-[var(--border)] bg-[var(--bg-card-secondary)] px-3 py-2 text-xs font-semibold text-[var(--foreground)]"
         >
           {devices.length === 0 ? (

@@ -34,7 +34,7 @@ export class GeminiSpeechToTextProvider implements SpeechToTextProvider {
       throw new Error('STT_NOT_CONFIGURED')
     }
 
-    const cleanMime = (input.mimeType || 'audio/webm').split(';')[0].trim()
+    const cleanMime = (input.mimeType || 'audio/wav').split(';')[0].trim()
     const model = 'gemini-2.5-flash'
 
     const response = await axios.post(
@@ -44,24 +44,26 @@ export class GeminiSpeechToTextProvider implements SpeechToTextProvider {
           {
             parts: [
               {
-                text:
-                  'Transcribe the exact English words spoken in this audio clip verbatim. ' +
-                  'Preserve the speaker’s actual grammar and phrasing without correcting mistakes. ' +
-                  'Return ONLY the plain transcript text with no quotes, labels, timestamps, or commentary. ' +
-                  'If the audio is silent, noise-only, or contains no intelligible speech, return an empty string.',
-              },
-              {
                 inlineData: {
                   mimeType: cleanMime,
                   data: input.audioBase64,
                 },
+              },
+              {
+                text:
+                  'Listen carefully to the attached English audio recording and transcribe ONLY the exact words spoken by the speaker verbatim. ' +
+                  'Do NOT correct grammar or paraphrase. ' +
+                  'Do NOT invent, guess, or hallucinate any words that are not clearly spoken in the audio. ' +
+                  'Do NOT repeat sentences. ' +
+                  'Return ONLY the plain transcript text without quotes, labels, or commentary. ' +
+                  'If the audio is silent or unintelligible, return an empty string.',
               },
             ],
           },
         ],
         generationConfig: {
           temperature: 0,
-          maxOutputTokens: 400,
+          maxOutputTokens: 512,
         },
       },
       {
