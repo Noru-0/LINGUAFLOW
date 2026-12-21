@@ -27,6 +27,7 @@ import type {
   VoiceConnectionState,
 } from '@/lib/speaking/domain/types'
 import { getVoiceStateLabel } from '@/lib/speaking/domain/state-machine'
+import { MicrophoneTestPanel } from './MicrophoneTestPanel'
 import { formatDuration, MODE_LABELS, PERSONA_LABELS } from './types'
 
 interface LiveVoiceSessionViewProps {
@@ -63,6 +64,7 @@ export function LiveVoiceSessionView({
   // Dedicated text-only Hint state (never spoken, never inserted into transcript)
   const [hintText, setHintText] = useState<string | null>(null)
   const [loadingHint, setLoadingHint] = useState(false)
+  const [showMicTest, setShowMicTest] = useState(false)
 
   const recognitionRef = useRef<any>(null)
   const micStreamRef = useRef<MediaStream | null>(null)
@@ -194,35 +196,6 @@ export function LiveVoiceSessionView({
       speakText(firstAi.transcriptText, firstAi.id)
     }
   }, [session, initialTurns, speakText])
-
-  const requestMicAccess = useCallback(async (): Promise<boolean> => {
-    if (typeof window === 'undefined') return false
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
-    if (!SpeechRecognition) {
-      setMicPermission('unsupported')
-      setErrorBanner(
-        'Your browser does not support Web Speech Recognition. You can type your response below.'
-      )
-      return false
-    }
-
-    try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-        stream.getTracks().forEach((t) => t.stop())
-      }
-      setMicPermission('granted')
-      setErrorBanner(null)
-      return true
-    } catch {
-      setMicPermission('denied')
-      setErrorBanner(
-        'Microphone permission was denied or no microphone was found. Enable mic access in browser settings or type below.'
-      )
-      return false
-    }
-  }, [])
 
   const stopListening = useCallback(() => {
     isHoldingRef.current = false
@@ -663,20 +636,21 @@ export function LiveVoiceSessionView({
               </div>
 
               <div className="flex items-center gap-2">
-                {micPermission === 'unchecked' && (
-                  <button
-                    type="button"
-                    onClick={() => void requestMicAccess()}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-xs font-semibold text-[var(--primary)] hover:opacity-85"
-                  >
-                    Check Mic
-                  </button>
-                )}
                 {micPermission === 'granted' && (
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5" /> Mic ready
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopListening()
+                    setShowMicTest((v) => !v)
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-xs font-semibold text-[var(--primary)] hover:opacity-85"
+                >
+                  <Mic className="h-3.5 w-3.5" /> {showMicTest ? 'Đóng Test Mic' : 'Test Mic'}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -694,6 +668,17 @@ export function LiveVoiceSessionView({
                 </button>
               </div>
             </div>
+
+            {/* Interactive Microphone Test Panel */}
+            {showMicTest && (
+              <MicrophoneTestPanel
+                onClose={() => setShowMicTest(false)}
+                onMicVerified={() => {
+                  setMicPermission('granted')
+                  setErrorBanner(null)
+                }}
+              />
+            )}
 
             {/* AI Tutor Question Card */}
             {lastAiTurn && (
