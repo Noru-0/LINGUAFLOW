@@ -68,7 +68,29 @@ export function LiveVoiceSessionView({
   const micStreamRef = useRef<MediaStream | null>(null)
   const transcriptEndRef = useRef<HTMLDivElement | null>(null)
   const isListeningRef = useRef(false)
+  const isHoldingRef = useRef(false)
+  const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const baseDraftBeforeHoldRef = useRef('')
+  const draftTextRef = useRef('')
+  const voiceStateRef = useRef<VoiceConnectionState>('ready')
+  const isPausedRef = useRef(false)
+  const finalizingRef = useRef(false)
+
+  useEffect(() => {
+    draftTextRef.current = draftText
+  }, [draftText])
+
+  useEffect(() => {
+    voiceStateRef.current = voiceState
+  }, [voiceState])
+
+  useEffect(() => {
+    isPausedRef.current = isPaused
+  }, [isPaused])
+
+  useEffect(() => {
+    finalizingRef.current = finalizing
+  }, [finalizing])
 
   useEffect(() => {
     setTurns(initialTurns)
@@ -94,6 +116,11 @@ export function LiveVoiceSessionView({
 
   const cleanupVoiceResources = useCallback(() => {
     isListeningRef.current = false
+    isHoldingRef.current = false
+    if (stopTimeoutRef.current) {
+      clearTimeout(stopTimeoutRef.current)
+      stopTimeoutRef.current = null
+    }
     setIsHoldingSpace(false)
     try {
       if (recognitionRef.current) {
@@ -198,52 +225,84 @@ export function LiveVoiceSessionView({
   }, [])
 
   const stopListening = useCallback(() => {
-    isListeningRef.current = false
+    isHoldingRef.current = false
     setIsHoldingSpace(false)
-    try {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop()
-        recognitionRef.current = null
-      }
-    } catch {}
-    setVoiceState((prev) =>
-      prev === 'user_listening' || prev === 'user_speaking' ? 'ready' : prev
-    )
+    if (stopTimeoutRef.current) {
+      clearTimeout(stopTimeoutRef.current)
+    }
+    // Brief grace delay (250ms) so Chrome/Edge flushes final recognized words on release
+    stopTimeoutRef.current = setTimeout(() => {
+      stopTimeoutRef.current = null
+      if (isHoldingRef.current) return
+      isListeningRef.current = false
+      try {
+        if (recognitionRef.current) {
+          recognitionRef.current.stop()
+        }
+      } catch {}
+      setVoiceState((prev) =>
+        prev === 'user_listening' || prev === 'user_speaking' ? 'ready' : prev
+      )
+    }, 250)
   }, [])
 
-  const startListening = useCallback(async () => {
-    if (!session || isPaused || finalizing || voiceState === 'processing' || isListeningRef.current) {
+  const startListening = useCallback(() => {
+    if (
+      !session ||
+      isPausedRef.current ||
+      finalizingRef.current ||
+      voiceStateRef.current === 'processing'
+    ) {
       return
     }
-    setErrorBanner(null)
-    setIsHoldingSpace(true)
 
-    const ok = micPermission === 'granted' ? true : await requestMicAccess()
-    if (!ok) {
+    if (stopTimeoutRef.current) {
+      clearTimeout(stopTimeoutRef.current)
+      stopTimeoutRef.current = null
+    }
+
+    isHoldingRef.current = true
+    setIsHoldingSpace(true)
+    setErrorBanner(null)
+
+    if (isListeningRef.current) {
+      return
+    }
+
+    if (typeof window === 'undefined') return
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+    if (!SpeechRecognition) {
+      isHoldingRef.current = false
       setIsHoldingSpace(false)
+      setMicPermission('unsupported')
       setVoiceState('error')
+      setErrorBanner(
+        'Trình duyệt hiện tại không hỗ trợ Web Speech API (hãy dùng Chrome hoặc Edge), hoặc bạn có thể nhập trực tiếp vào ô văn bản bên dưới.'
+      )
       return
     }
 
     try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel()
       }
 
-      const SpeechRecognition =
-        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       const recognition = new SpeechRecognition()
       recognition.continuous = true
       recognition.interimResults = true
       recognition.lang = session.voiceConfig?.lang || 'en-US'
 
-      baseDraftBeforeHoldRef.current = draftText.trim()
+      baseDraftBeforeHoldRef.current = draftTextRef.current.trim()
       isListeningRef.current = true
+      let receivedAnySpeech = false
 
       recognition.onstart = () => {
+        setMicPermission('granted')
         setVoiceState('user_listening')
       }
       recognition.onresult = (event: any) => {
+        receivedAnySpeech = true
         setVoiceState('user_speaking')
         let spokenChunk = ''
         for (let i = 0; i < event.results.length; i++) {
@@ -255,32 +314,68 @@ export function LiveVoiceSessionView({
       }
       recognition.onerror = (event: any) => {
         isListeningRef.current = false
+        isHoldingRef.current = false
         setIsHoldingSpace(false)
-        if (event?.error === 'not-allowed') {
+        recognitionRef.current = null
+
+        const code = event?.error
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
           setMicPermission('denied')
-          setErrorBanner('Microphone access was blocked. Allow mic access or type your answer below.')
-        } else if (event?.error !== 'aborted' && event?.error !== 'no-speech') {
-          setErrorBanner(`Voice capture interrupted (${event?.error || 'unknown'}). Your text is preserved.`)
+          setVoiceState('error')
+          setErrorBanner(
+            'Trình duyệt đã chặn quyền micro. Hãy bấm biểu tượng ổ khóa trên thanh địa chỉ để cho phép Microphone, hoặc gõ câu trả lời bên dưới.'
+          )
+        } else if (code === 'audio-capture') {
+          setVoiceState('error')
+          setErrorBanner(
+            'Không tìm thấy micro đang hoạt động. Kiểm tra lại thiết bị ghi âm hoặc gõ câu trả lời bên dưới.'
+          )
+        } else if (code === 'network') {
+          setVoiceState('error')
+          setErrorBanner(
+            'Dịch vụ nhận diện giọng nói của trình duyệt gặp lỗi mạng (Brave/mạng chặn Google Speech). Hãy thử Chrome/Edge hoặc gõ trực tiếp bên dưới.'
+          )
+        } else if (code === 'no-speech') {
+          setVoiceState('ready')
+          setErrorBanner(
+            'Không nghe thấy giọng nói. Hãy giữ phím Space lâu hơn một chút trong lúc nói rõ vào micro.'
+          )
+        } else if (code !== 'aborted') {
+          setVoiceState('ready')
+          setErrorBanner(`Lỗi nhận diện giọng nói (${code || 'unknown'}). Bạn có thể thử lại hoặc gõ bên dưới.`)
+        } else {
+          setVoiceState('ready')
         }
-        setVoiceState('ready')
       }
       recognition.onend = () => {
         isListeningRef.current = false
-        setIsHoldingSpace(false)
-        setVoiceState((prev) =>
-          prev === 'user_listening' || prev === 'user_speaking' ? 'ready' : prev
-        )
+        recognitionRef.current = null
+        if (!isHoldingRef.current) {
+          setIsHoldingSpace(false)
+          setVoiceState((prev) =>
+            prev === 'user_listening' || prev === 'user_speaking' ? 'ready' : prev
+          )
+          if (!receivedAnySpeech && !draftTextRef.current.trim()) {
+            setErrorBanner(
+              'Chưa nhận diện được chữ nào. Hãy giữ Space và nói tiếng Anh rõ hơn (hoặc bấm "Check Mic" để kiểm tra micro).'
+            )
+          }
+        }
       }
 
       recognitionRef.current = recognition
+      // Start synchronously inside user gesture so browser never blocks or races with getUserMedia
       recognition.start()
-    } catch {
+    } catch (err: any) {
       isListeningRef.current = false
+      isHoldingRef.current = false
       setIsHoldingSpace(false)
       setVoiceState('error')
-      setErrorBanner('Could not start microphone capture. You can type your response below.')
+      setErrorBanner(
+        `Không thể khởi động micro (${err?.message || 'error'}). Bạn có thể gõ câu trả lời trực tiếp bên dưới.`
+      )
     }
-  }, [session, isPaused, finalizing, voiceState, micPermission, requestMicAccess, draftText])
+  }, [session])
 
   // Push-to-Talk: Hold Space to speak, release Space to stop
   useEffect(() => {
