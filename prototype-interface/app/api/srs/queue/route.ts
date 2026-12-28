@@ -229,8 +229,8 @@ export async function GET(request: Request) {
     const dueCards = allUserCards.filter((c: any) => c.dueDate && c.dueDate <= nowIso)
     const otherCards = allUserCards.filter((c: any) => !c.dueDate || c.dueDate > nowIso)
 
-    // Sort: due cards first, then other cards
-    const targetCards = includeAll ? [...dueCards, ...otherCards] : (dueCards.length > 0 ? dueCards : [...dueCards, ...otherCards])
+    // Sort: due cards first, then other cards (only include non-due cards when explicitly requested via all=true)
+    const targetCards = includeAll ? [...dueCards, ...otherCards] : dueCards
 
     const formattedQueue = targetCards.map((item: any) => ({
       ...item,

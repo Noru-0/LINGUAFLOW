@@ -573,7 +573,7 @@ function Review({
   onClearDeckFilter?: () => void
 }) {
   const BATCH_SIZE = 12
-  const SESSION_STORAGE_KEY = 'linguaflow_review_session_progress_v1'
+  const SESSION_STORAGE_KEY = 'linguaflow_review_session_progress_v2'
 
   // Scope state: 'all' (Tất cả SRS) | 'topic' (Theo chủ đề) | 'deck' (Theo từng deck)
   const [reviewScope, setReviewScope] = useState<'all' | 'topic' | 'deck'>(
@@ -643,7 +643,7 @@ function Review({
   }, [])
 
   const fetchQueue = (
-    all = true,
+    all = false,
     resetSavedSession = false,
     scope: 'all' | 'topic' | 'deck' = reviewScope,
     topicId = selectedTopicId,
@@ -684,7 +684,7 @@ function Review({
       } catch {}
     }
 
-    let url = `/api/srs/queue?all=true`
+    let url = `/api/srs/queue?all=${all ? 'true' : 'false'}`
     if (scope === 'topic' && topicId) {
       url += `&topicId=${encodeURIComponent(topicId)}`
     } else if (scope === 'deck' && deckId) {
@@ -731,7 +731,7 @@ function Review({
       fetchQueue(true, true, 'topic', topicFilter.id, undefined)
     } else {
       setReviewScope('all')
-      fetchQueue(true, false, 'all')
+      fetchQueue(false, false, 'all')
     }
   }, [topicFilter, deckFilter])
 
@@ -741,7 +741,7 @@ function Review({
     if (newScope === 'all') {
       onClearTopicFilter?.()
       onClearDeckFilter?.()
-      fetchQueue(true, true, 'all')
+      fetchQueue(false, true, 'all')
     } else if (newScope === 'topic') {
       const topicIdToUse = selectedTopicId || flatTopics[0]?.id || 'env'
       const topicItem = flatTopics.find((t) => t.id === topicIdToUse)
@@ -946,7 +946,7 @@ function Review({
         localStorage.removeItem(SESSION_STORAGE_KEY)
       } catch {}
     }
-    fetchQueue(true, true, reviewScope, selectedTopicId, selectedDeckId)
+    fetchQueue(reviewScope !== 'all', true, reviewScope, selectedTopicId, selectedDeckId)
   }
 
   const renderConfirmModal = () => {
