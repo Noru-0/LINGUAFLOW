@@ -65,20 +65,17 @@ import { AuthModal } from '@/components/auth/AuthModal'
 import { TotoroMascot } from '@/components/ui/TotoroMascot'
 import { evaluateFillInBlank, buildHintPattern, firstLetterOf } from '@/lib/srs/dsr'
 import { playSuccessChime, playErrorChime, triggerConfetti, triggerBatchCompleteCelebration } from '@/lib/effects/celebration'
-import { CollocationMatcher } from '@/components/collocation/CollocationMatcher'
 import { SpeakingPractice } from '@/components/speaking/SpeakingPractice'
 import { TopicExplorer } from '@/components/topics/TopicExplorer'
 import { ALL_TAXONOMY_TOPICS } from '@/lib/db/initial_topics'
-import { INITIAL_COLLOCATIONS, InitialCollocation } from '@/lib/db/initial_collocations'
 
-type View = 'Dashboard' | 'Review' | 'Translate' | 'Topics' | 'Decks' | 'Analytics' | 'Resources' | 'Collocations' | 'Speaking'
+type View = 'Dashboard' | 'Review' | 'Translate' | 'Topics' | 'Decks' | 'Analytics' | 'Resources' | 'Speaking'
 
 const navItems: { label: View; icon: typeof LayoutDashboard }[] = [
   { label: 'Dashboard', icon: LayoutDashboard },
   { label: 'Review', icon: Zap },
   { label: 'Translate', icon: BookOpen },
   { label: 'Topics', icon: Compass },
-  { label: 'Collocations', icon: Layers },
   { label: 'Speaking', icon: Mic },
   { label: 'Decks', icon: Library },
   { label: 'Analytics', icon: BarChart3 },
@@ -312,10 +309,10 @@ function Dashboard({ setView, user }: { setView: (view: View) => void; user: any
               tone="orange"
             />
             <MetricCard
-              icon={Layers}
-              label="Collocations"
-              value={loading ? '...' : `${metrics?.collocationsMastered ?? 12} cụm`}
-              detail="Cụm từ học thuật C1/C2"
+              icon={Library}
+              label="Tổng từ vựng"
+              value={loading ? '...' : `${metrics?.totalCards ?? 0} từ`}
+              detail={`${metrics?.totalDecks ?? 0} bộ từ · ${metrics?.memoryStatus?.mastered ?? 0} thành thạo`}
               tone="green"
             />
             <MetricCard
@@ -611,6 +608,7 @@ function Review({
   const fillInputRef = useRef<HTMLInputElement | null>(null)
   const autoAdvanceTimerRef = useRef<NodeJS.Timeout | null>(null)
   const lastSubmitTimeRef = useRef<number>(0)
+  const batchCompletedAtRef = useRef<number>(0)
 
   // Flattened topics for the dropdown selector
   const flatTopics = useMemo(() => {
@@ -853,6 +851,7 @@ function Review({
 
   useEffect(() => {
     if (isBatchCompleted && fullQueue.length > 0) {
+      batchCompletedAtRef.current = Date.now()
       triggerBatchCompleteCelebration()
       playSuccessChime()
     }
@@ -1086,7 +1085,7 @@ function Review({
       setCardRetryCounts({})
       setBatchNeedsReviewCardIds(new Set())
       setCurrentIndex(0)
-      setHasStartedBatch(false)
+      setHasStartedBatch(true)
       resetCardState()
     }
   }
@@ -1191,7 +1190,28 @@ function Review({
 
   const handleKeyDownRef = useRef<((e: KeyboardEvent) => void) | undefined>(undefined)
   handleKeyDownRef.current = (e: KeyboardEvent) => {
+    if (showEndConfirmModal) {
+      if (e.code === 'Escape') {
+        e.preventDefault()
+        setShowEndConfirmModal(false)
+      }
+      return
+    }
+
     const isInput = document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA'
+
+    // Batch completed screen shortcut: Enter or Space immediately starts the next batch (after 350ms guard)
+    if (isBatchCompleted && !isInput) {
+      if (e.code === 'Enter' || e.code === 'Space') {
+        if (Date.now() - batchCompletedAtRef.current < 350) return
+        if (batchIndex + 1 < batches.length) {
+          e.preventDefault()
+          startNextBatch()
+        }
+        return
+      }
+      return
+    }
 
     // Pre-start screen shortcut: Enter or Space starts batch
     if (!hasStartedBatch && !isBatchCompleted && currentCard) {
@@ -1507,7 +1527,11 @@ function Review({
                 style={{ padding: '10px 20px', fontSize: '13px', fontWeight: 700, borderRadius: '10px', margin: 0 }}
                 onClick={startNextBatch}
               >
-                Bắt đầu Đợt {batchIndex + 2} ({batches[batchIndex + 1]?.length || 12} từ tiếp) <ArrowRight size={16} />
+                Bắt đầu Đợt {batchIndex + 2} ({batches[batchIndex + 1]?.length || 12} từ tiếp)
+                <span style={{ fontSize: '11px', opacity: 0.85, marginLeft: '6px', padding: '1px 6px', borderRadius: '5px', background: 'rgba(255,255,255,0.2)' }}>
+                  Enter
+                </span>
+                <ArrowRight size={16} />
               </button>
             ) : (
               <button
@@ -4033,626 +4057,6 @@ function Decks({
   const [selectedCardAction, setSelectedCardAction] = useState<any>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
-  // Collocations Modal state
-  const [showCollocationModal, setShowCollocationModal] = useState(false)
-  const [collocTab, setCollocTab] = useState<'grid' | 'batch' | 'library'>('grid')
-  const [collocSearch, setCollocSearch] = useState('')
-  const [selectedCollocTopic, setSelectedCollocTopic] = useState<string>('ALL')
-  const [selectedCollocCefr, setSelectedCollocCefr] = useState<string>('ALL')
-  const [selectedCollocIds, setSelectedCollocIds] = useState<Set<string>>(new Set())
-  const [collocPage, setCollocPage] = useState(1)
-  const [collocPageSize, setCollocPageSize] = useState(15)
-
-  // Collocation Excel Spreadsheet Grid State (like Vocabulary Excel Grid)
-  const [collocExcelRows, setCollocExcelRows] = useState<any[]>([
-    { id: '1', phrase: '', headWord: '', tailChunk: '', level: '', topic: '', vietnamese: '', englishDef: '', exampleSentences: '', examples: [] },
-    { id: '2', phrase: '', headWord: '', tailChunk: '', level: '', topic: '', vietnamese: '', englishDef: '', exampleSentences: '', examples: [] },
-    { id: '3', phrase: '', headWord: '', tailChunk: '', level: '', topic: '', vietnamese: '', englishDef: '', exampleSentences: '', examples: [] },
-    { id: '4', phrase: '', headWord: '', tailChunk: '', level: '', topic: '', vietnamese: '', englishDef: '', exampleSentences: '', examples: [] },
-    { id: '5', phrase: '', headWord: '', tailChunk: '', level: '', topic: '', vietnamese: '', englishDef: '', exampleSentences: '', examples: [] },
-  ])
-  const collocEnrichmentTimeouts = useRef<Record<number, NodeJS.Timeout>>({})
-  const [isBatchEnriching, setIsBatchEnriching] = useState(false)
-
-  // Batch paste state
-  const [batchCollocText, setBatchCollocText] = useState('')
-  const [collocSuccessToast, setCollocSuccessToast] = useState<string | null>(null)
-
-  // Dynamic topic categories
-  const allCollocTopics = useMemo(() => {
-    const topics = new Set<string>()
-    INITIAL_COLLOCATIONS.forEach((c) => {
-      if (c.category) topics.add(c.category)
-      else if (c.ielts_topic) topics.add(c.ielts_topic)
-    })
-    return Array.from(topics)
-  }, [])
-
-  // Filtered collocations from library
-  const filteredCollocations = useMemo(() => {
-    const q = collocSearch.toLowerCase().trim()
-    return INITIAL_COLLOCATIONS.filter((item) => {
-      const matchesSearch =
-        !q ||
-        item.full_phrase.toLowerCase().includes(q) ||
-        item.head_word.toLowerCase().includes(q) ||
-        item.tail_chunk.toLowerCase().includes(q) ||
-        item.meaning_vi.toLowerCase().includes(q) ||
-        (item.ielts_topic && item.ielts_topic.toLowerCase().includes(q)) ||
-        (item.category && item.category.toLowerCase().includes(q))
-
-      const matchesTopic =
-        selectedCollocTopic === 'ALL' ||
-        item.category === selectedCollocTopic ||
-        item.ielts_topic === selectedCollocTopic
-
-      const matchesCefr = selectedCollocCefr === 'ALL' || item.cefr_level === selectedCollocCefr
-
-      return matchesSearch && matchesTopic && matchesCefr
-    })
-  }, [collocSearch, selectedCollocTopic, selectedCollocCefr])
-
-  const totalCollocPages = Math.max(1, Math.ceil(filteredCollocations.length / collocPageSize))
-  const safeCollocPage = Math.min(collocPage, totalCollocPages)
-  const paginatedCollocations = filteredCollocations.slice(
-    (safeCollocPage - 1) * collocPageSize,
-    safeCollocPage * collocPageSize
-  )
-
-  const toggleCollocSelect = (id: string) => {
-    setSelectedCollocIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
-
-  const toggleSelectAllPage = () => {
-    const allCurrentPageSelected =
-      paginatedCollocations.length > 0 &&
-      paginatedCollocations.every((c) => selectedCollocIds.has(c.id))
-    setSelectedCollocIds((prev) => {
-      const next = new Set(prev)
-      if (allCurrentPageSelected) {
-        paginatedCollocations.forEach((c) => next.delete(c.id))
-      } else {
-        paginatedCollocations.forEach((c) => next.add(c.id))
-      }
-      return next
-    })
-  }
-
-  const selectAllFiltered = () => {
-    setSelectedCollocIds(new Set(filteredCollocations.map((c) => c.id)))
-  }
-
-  const deselectAllCollocs = () => {
-    setSelectedCollocIds(new Set())
-  }
-
-  // Live Auto-Enrichment for Collocation (only phrase needed!)
-  const fetchLiveCollocEnrichment = async (index: number, phrase: string) => {
-    if (!phrase || !phrase.trim()) return
-    const cleanPhrase = phrase.trim()
-    const cleanLower = cleanPhrase.toLowerCase()
-
-    // 1. Instant local match from INITIAL_COLLOCATIONS
-    const localMatch = INITIAL_COLLOCATIONS.find(
-      (c) =>
-        c.full_phrase.toLowerCase() === cleanLower ||
-        `${c.head_word} ${c.tail_chunk}`.toLowerCase() === cleanLower
-    )
-    if (localMatch) {
-      setCollocExcelRows((prev) => {
-        const updated = [...prev]
-        if (!updated[index]) return prev
-        const current = { ...updated[index] }
-        if (!current.headWord) current.headWord = localMatch.head_word
-        if (!current.tailChunk) current.tailChunk = localMatch.tail_chunk
-        if (!current.level) current.level = localMatch.cefr_level || 'B2'
-        if (!current.topic) current.topic = localMatch.ielts_topic || localMatch.category || 'General'
-        if (!current.vietnamese) current.vietnamese = localMatch.meaning_vi
-        if (!current.exampleSentences) current.exampleSentences = `1. ${localMatch.example_sentence}`
-        if (!current.examples || current.examples.length === 0) current.examples = [localMatch.example_sentence]
-        updated[index] = current
-        return updated
-      })
-    }
-
-    // 2. Mark row as loading live enrichment
-    setCollocExcelRows((prev) => {
-      const updated = [...prev]
-      if (updated[index]) {
-        updated[index] = { ...updated[index], isLoadingEnrichment: true }
-      }
-      return updated
-    })
-
-    try {
-      const res = await fetch(`/api/collocations/enrich?phrase=${encodeURIComponent(cleanPhrase)}`)
-      if (!res.ok) {
-        setCollocExcelRows((prev) => {
-          const updated = [...prev]
-          if (updated[index]) {
-            updated[index] = { ...updated[index], isLoadingEnrichment: false }
-          }
-          return updated
-        })
-        return
-      }
-      const data = await res.json()
-      setCollocExcelRows((prev) => {
-        const updated = [...prev]
-        if (!updated[index]) return prev
-        const current = { ...updated[index], isLoadingEnrichment: false }
-        if (data.headWord) current.headWord = data.headWord
-        if (data.tailChunk) current.tailChunk = data.tailChunk
-        if (data.cefrLevel) current.level = data.cefrLevel
-        if (data.ieltsTopic || data.category) current.topic = data.ieltsTopic || data.category
-        if (data.vietnameseMeaning) current.vietnamese = data.vietnameseMeaning
-        if (data.englishMeaning) current.englishDef = data.englishMeaning
-        if (data.examples && Array.isArray(data.examples) && data.examples.length > 0) {
-          current.examples = data.examples
-          current.exampleSentences = data.examples.map((ex: string, i: number) => `${i + 1}. ${ex}`).join('\n')
-        } else if (data.exampleSentence) {
-          current.exampleSentences = data.exampleSentence
-        }
-        if (data.distractors) current.distractors = data.distractors
-        updated[index] = current
-        return updated
-      })
-    } catch {
-      setCollocExcelRows((prev) => {
-        const updated = [...prev]
-        if (updated[index]) {
-          updated[index] = { ...updated[index], isLoadingEnrichment: false }
-        }
-        return updated
-      })
-    }
-  }
-
-  const handleCollocExcelCellChange = (index: number, field: string, value: string) => {
-    setCollocExcelRows((prev) => {
-      const updated = [...prev]
-      if (!updated[index]) return prev
-      updated[index] = { ...updated[index], [field]: value }
-      return updated
-    })
-
-    if (field === 'phrase') {
-      if (collocEnrichmentTimeouts.current[index]) {
-        clearTimeout(collocEnrichmentTimeouts.current[index])
-      }
-      if (value && value.trim().length >= 3) {
-        collocEnrichmentTimeouts.current[index] = setTimeout(() => {
-          fetchLiveCollocEnrichment(index, value)
-        }, 500)
-      }
-    }
-  }
-
-  const addCollocExcelRow = (count = 5) => {
-    setCollocExcelRows((prev) => {
-      const newRows = []
-      for (let i = 0; i < count; i++) {
-        newRows.push({
-          id: String(Date.now() + i + Math.random()),
-          phrase: '',
-          headWord: '',
-          tailChunk: '',
-          level: '',
-          topic: '',
-          vietnamese: '',
-          englishDef: '',
-          exampleSentences: '',
-          examples: [],
-        })
-      }
-      return [...prev, ...newRows]
-    })
-  }
-
-  const resetCollocExcelGrid = () => {
-    const freshRows = []
-    for (let i = 0; i < 5; i++) {
-      freshRows.push({
-        id: String(Date.now() + i + Math.random()),
-        phrase: '',
-        headWord: '',
-        tailChunk: '',
-        level: '',
-        topic: '',
-        vietnamese: '',
-        englishDef: '',
-        exampleSentences: '',
-        examples: [],
-      })
-    }
-    setCollocExcelRows(freshRows)
-  }
-
-  const removeCollocExcelRow = (index: number) => {
-    setCollocExcelRows((prev) => prev.filter((_, i) => i !== index))
-  }
-
-  // Save Collocation Excel Grid
-  const handleSaveCollocExcelBatch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    if (isSubmitting) return
-
-    const validRows = collocExcelRows.filter((r) => r.phrase && r.phrase.trim().length > 0)
-    if (validRows.length === 0) return
-
-    let targetDeckId = selectedDeckId
-    if (!targetDeckId) {
-      try {
-        const res = await fetch('/api/decks', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: 'Collocations Deck', description: 'Cụm từ cố định trong tiếng Anh' }),
-        })
-        const data = await res.json()
-        if (data.deck?.id) {
-          targetDeckId = data.deck.id
-          setSelectedDeckId(targetDeckId)
-          await fetchDecks()
-        } else {
-          return
-        }
-      } catch {
-        return
-      }
-    }
-
-    setIsSubmitting(true)
-    try {
-      const cardsToInsert = validRows.map((r) => {
-        const cleanPhrase = r.phrase.trim()
-        const words = cleanPhrase.split(' ')
-        const head = r.headWord?.trim() || (words.length > 1 ? words[0] : cleanPhrase)
-        const tail = r.tailChunk?.trim() || (words.length > 1 ? words.slice(1).join(' ') : '')
-        const vi = r.vietnamese?.trim() || `Nghĩa của ${cleanPhrase}`
-        const lvl = r.level?.trim() || (cleanPhrase.length > 15 ? 'C1' : 'B2')
-        const topic = r.topic?.trim() || 'General'
-        const engDef = r.englishDef?.trim() || `Collocation: ${head} + ${tail}`
-        const exs = Array.isArray(r.examples) && r.examples.length > 0
-          ? r.examples
-          : (r.exampleSentences ? r.exampleSentences.split('\n').map((s: string) => s.replace(/^\d+\.\s*/, '').trim()).filter(Boolean) : [])
-
-        return {
-          term: cleanPhrase,
-          vietnameseDefinition: vi,
-          partOfSpeech: 'collocation',
-          cefrLevel: lvl,
-          phonetic: `/${cleanPhrase}/`,
-          exampleSentence: r.exampleSentences || (exs.length > 0 ? exs.join('\n\n• ') : ''),
-          englishMeaning: engDef,
-          allDefinitions: [
-            {
-              cefrLevel: lvl,
-              englishMeaning: engDef,
-              vietnameseMeaning: vi,
-              examples: exs.length > 0 ? exs : (r.exampleSentences ? [r.exampleSentences] : []),
-            }
-          ],
-          collocations: {
-            head_word: head,
-            tail_chunk: tail,
-            full_phrase: cleanPhrase,
-            meaning_vi: vi,
-            example_sentence: exs[0] || r.exampleSentences || '',
-            examples: exs,
-            ielts_topic: topic,
-            category: topic,
-            level: lvl,
-            distractors: r.distractors || [],
-          },
-        }
-      })
-
-      const res = await fetch(`/api/decks/${targetDeckId}/cards`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cardsToInsert),
-      })
-
-      if (res.ok) {
-        cachedDashboardMetrics = null
-        resetCollocExcelGrid()
-        setShowCollocationModal(false)
-        fetchCards()
-        fetchDecks()
-        setCollocSuccessToast(`Đã thêm thành công ${cardsToInsert.length} Collocation và đa dạng ví dụ vào Deck!`)
-        setTimeout(() => setCollocSuccessToast(null), 3500)
-      }
-    } catch (err) {
-      console.error('Save colloc batch error:', err)
-    } finally {
-      setIsSubmitting(false)
-    }
-  }
-
-  // Auto-Enrich pasted batch text and populate spreadsheet
-  const handleBatchEnrichAndPopulate = async () => {
-    if (!batchCollocText.trim() || isBatchEnriching) return
-    setIsBatchEnriching(true)
-
-    try {
-      const rawLines = batchCollocText
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0)
-
-      const enrichedRows = await Promise.all(
-        rawLines.map(async (line, idx) => {
-          const parts = line.split('|').map((p) => p.trim())
-          const phrase = parts[0]
-          if (!phrase) return null
-
-          try {
-            const res = await fetch(`/api/collocations/enrich?phrase=${encodeURIComponent(phrase)}`)
-            if (res.ok) {
-              const data = await res.json()
-              const exs = Array.isArray(data.examples) && data.examples.length > 0
-                ? data.examples
-                : (data.exampleSentence ? [data.exampleSentence] : [])
-              return {
-                id: String(Date.now() + idx + Math.random()),
-                phrase: data.fullPhrase || phrase,
-                headWord: data.headWord || (phrase.split(' ')[0] || phrase),
-                tailChunk: data.tailChunk || (phrase.split(' ').slice(1).join(' ') || ''),
-                level: data.cefrLevel || parts[3] || 'B2',
-                topic: data.ieltsTopic || parts[4] || 'General',
-                vietnamese: parts[1] || data.vietnameseMeaning || `Nghĩa của ${phrase}`,
-                englishDef: data.englishMeaning || '',
-                exampleSentences: exs.map((ex: string, i: number) => `${i + 1}. ${ex}`).join('\n') || parts[2] || '',
-                examples: exs,
-                distractors: data.distractors || [],
-              }
-            }
-          } catch {}
-
-          const words = phrase.split(' ')
-          return {
-            id: String(Date.now() + idx + Math.random()),
-            phrase,
-            headWord: words[0] || phrase,
-            tailChunk: words.slice(1).join(' ') || '',
-            level: parts[3] || 'B2',
-            topic: parts[4] || 'General',
-            vietnamese: parts[1] || `Nghĩa của ${phrase}`,
-            englishDef: '',
-            exampleSentences: parts[2] || '',
-            examples: parts[2] ? [parts[2]] : [],
-          }
-        })
-      )
-
-      const validEnriched = enrichedRows.filter(Boolean)
-      if (validEnriched.length > 0) {
-        setCollocExcelRows(validEnriched)
-        setCollocTab('grid')
-        setBatchCollocText('')
-      }
-    } catch (err) {
-      console.error('Batch enrich error:', err)
-    } finally {
-      setIsBatchEnriching(false)
-    }
-  }
-
-  // Save raw batch text directly into deck
-  const handleSaveBatchCollocations = async () => {
-    if (!batchCollocText.trim() || isSubmitting) return
-    setIsSubmitting(true)
-
-    let targetDeckId = selectedDeckId
-    if (!targetDeckId) {
-      try {
-        const res = await fetch('/api/decks', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: 'Collocations Deck', description: 'Cụm từ cố định trong tiếng Anh' }),
-        })
-        const data = await res.json()
-        if (data.deck?.id) {
-          targetDeckId = data.deck.id
-          setSelectedDeckId(targetDeckId)
-          await fetchDecks()
-        } else {
-          return
-        }
-      } catch {
-        return
-      }
-    }
-
-    try {
-      const rawLines = batchCollocText
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0)
-
-      const cardsToInsert = await Promise.all(
-        rawLines.map(async (line) => {
-          const parts = line.split('|').map((p) => p.trim())
-          const phrase = parts[0]
-          if (!phrase) return null
-
-          let head = ''
-          let tail = ''
-          let vi = parts[1] || ''
-          let lvl = parts[3] || 'B2'
-          let topic = parts[4] || 'General'
-          let exs: string[] = parts[2] ? [parts[2]] : []
-          let engDef = ''
-          let distractors: string[] = []
-
-          try {
-            const res = await fetch(`/api/collocations/enrich?phrase=${encodeURIComponent(phrase)}`)
-            if (res.ok) {
-              const data = await res.json()
-              head = data.headWord || ''
-              tail = data.tailChunk || ''
-              if (!vi) vi = data.vietnameseMeaning || ''
-              if (!parts[3]) lvl = data.cefrLevel || 'B2'
-              if (!parts[4]) topic = data.ieltsTopic || 'General'
-              if (Array.isArray(data.examples) && data.examples.length > 0) {
-                exs = data.examples
-              } else if (data.exampleSentence && exs.length === 0) {
-                exs = [data.exampleSentence]
-              }
-              engDef = data.englishMeaning || ''
-              distractors = data.distractors || []
-            }
-          } catch {}
-
-          if (!head || !tail) {
-            const words = phrase.split(' ')
-            head = head || words[0] || phrase
-            tail = tail || words.slice(1).join(' ') || ''
-          }
-          if (!vi) vi = `Nghĩa của ${phrase}`
-          if (!engDef) engDef = `Collocation: ${head} + ${tail}`
-
-          return {
-            term: phrase,
-            vietnameseDefinition: vi,
-            partOfSpeech: 'collocation',
-            cefrLevel: lvl,
-            phonetic: `/${phrase}/`,
-            exampleSentence: exs.length > 0 ? exs.join('\n\n• ') : (parts[2] || ''),
-            englishMeaning: engDef,
-            allDefinitions: [
-              {
-                cefrLevel: lvl,
-                englishMeaning: engDef,
-                vietnameseMeaning: vi,
-                examples: exs.length > 0 ? exs : (parts[2] ? [parts[2]] : []),
-              }
-            ],
-            collocations: {
-              head_word: head,
-              tail_chunk: tail,
-              full_phrase: phrase,
-              meaning_vi: vi,
-              example_sentence: exs[0] || parts[2] || '',
-              examples: exs,
-              ielts_topic: topic,
-              category: topic,
-              level: lvl,
-              distractors: distractors,
-            },
-          }
-        })
-      )
-
-      const validCards = cardsToInsert.filter(Boolean)
-      if (validCards.length === 0) return
-
-      const res = await fetch(`/api/decks/${targetDeckId}/cards`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(validCards),
-      })
-
-      if (res.ok) {
-        cachedDashboardMetrics = null
-        setBatchCollocText('')
-        setShowCollocationModal(false)
-        fetchCards()
-        fetchDecks()
-        setCollocSuccessToast(`Đã thêm thành công ${validCards.length} Collocation vào Deck!`)
-        setTimeout(() => setCollocSuccessToast(null), 3500)
-      }
-    } catch (err) {
-      console.error('Save batch collocations error:', err)
-    } finally {
-      setIsSubmitting(false)
-    }
-  }
-
-  const handleImportLibraryCollocations = async () => {
-    if (selectedCollocIds.size === 0 || isSubmitting) return
-
-    let targetDeckId = selectedDeckId
-    if (!targetDeckId) {
-      try {
-        const res = await fetch('/api/decks', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title: 'Collocations Deck', description: 'Cụm từ cố định trong tiếng Anh' }),
-        })
-        const data = await res.json()
-        if (data.deck?.id) {
-          targetDeckId = data.deck.id
-          setSelectedDeckId(targetDeckId)
-          await fetchDecks()
-        } else {
-          return
-        }
-      } catch {
-        return
-      }
-    }
-
-    setIsSubmitting(true)
-    try {
-      const selectedList = INITIAL_COLLOCATIONS.filter((c) => selectedCollocIds.has(c.id))
-      const cardsToInsert = selectedList.map((item) => ({
-        term: item.full_phrase,
-        vietnameseDefinition: item.meaning_vi || `Nghĩa của ${item.full_phrase}`,
-        partOfSpeech: 'collocation',
-        cefrLevel: item.cefr_level || 'B2',
-        phonetic: `/${item.full_phrase}/`,
-        exampleSentence: item.example_sentence || '',
-        englishMeaning: `Collocation: ${item.head_word} + ${item.tail_chunk}`,
-        allDefinitions: [
-          {
-            cefrLevel: item.cefr_level || 'B2',
-            englishMeaning: `Collocation: ${item.head_word} + ${item.tail_chunk}`,
-            vietnameseMeaning: item.meaning_vi,
-            examples: [item.example_sentence].filter(Boolean),
-          }
-        ],
-        collocations: {
-          head_word: item.head_word,
-          tail_chunk: item.tail_chunk,
-          full_phrase: item.full_phrase,
-          meaning_vi: item.meaning_vi,
-          example_sentence: item.example_sentence,
-          examples: [item.example_sentence].filter(Boolean),
-          ielts_topic: item.ielts_topic || item.category || 'General',
-          category: item.category || item.ielts_topic || 'General',
-          distractors: item.distractors || [],
-          level: item.cefr_level || 'B2',
-        },
-      }))
-
-      const res = await fetch(`/api/decks/${targetDeckId}/cards`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cardsToInsert),
-      })
-
-      if (res.ok) {
-        cachedDashboardMetrics = null
-        setSelectedCollocIds(new Set())
-        setShowCollocationModal(false)
-        fetchCards()
-        fetchDecks()
-        setCollocSuccessToast(`Đã thêm thành công ${cardsToInsert.length} collocation vào Deck!`)
-        setTimeout(() => setCollocSuccessToast(null), 3500)
-      }
-    } catch (err) {
-      console.error('Import collocations error:', err)
-    } finally {
-      setIsSubmitting(false)
-    }
-  }
-
   const handleDeleteCard = async (cardId: string) => {
     if (!selectedDeckId) return
     try {
@@ -5230,33 +4634,6 @@ function Decks({
 
   return (
     <div className="page-content">
-      {/* SUCCESS TOAST NOTIFICATION */}
-      {collocSuccessToast && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '24px',
-            right: '24px',
-            zIndex: 999999,
-            backgroundColor: '#065f46',
-            color: '#ecfdf5',
-            padding: '12px 20px',
-            borderRadius: '12px',
-            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.2)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            fontSize: '13.5px',
-            fontWeight: 600,
-            border: '1px solid #10b981',
-            animation: 'fadeIn 0.25s ease-out',
-          }}
-        >
-          <CheckCircle2 size={18} color="#34d399" />
-          <span>{collocSuccessToast}</span>
-        </div>
-      )}
-
       <div className="welcome-row">
         <div>
           <p className="eyebrow">YOUR LIBRARY</p>
@@ -5308,23 +4685,6 @@ function Decks({
           )}
           <button className="secondary-button" onClick={() => setShowNewDeckModal(true)}>
             <Plus size={16} /> New deck
-          </button>
-          <button
-            type="button"
-            className="secondary-button"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              backgroundColor: 'var(--card, #ffffff)',
-              borderColor: '#10b981',
-              color: '#059669',
-              fontWeight: 650,
-            }}
-            onClick={() => setShowCollocationModal(true)}
-            title="Thêm Collocations từ thư viện 500+ cụm từ hoặc tự tạo"
-          >
-            <Layers size={16} /> Thêm Collocation
           </button>
           <button
             className="hero-action"
@@ -6241,953 +5601,6 @@ function Decks({
         </ClientPortal>
       )}
 
-      {/* COLLOCATIONS MODAL (EXCEL SPREADSHEET AUTO-ENRICHMENT, BATCH, LIBRARY) */}
-      {showCollocationModal && (
-        <ClientPortal>
-          <div className="modal-overlay" onClick={() => setShowCollocationModal(false)}>
-            <div
-              className="modal-card excel-modal"
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                maxWidth: '1400px',
-                width: '96vw',
-                maxHeight: '92vh',
-                display: 'flex',
-                flexDirection: 'column',
-                padding: '20px 24px',
-                borderRadius: '16px',
-              }}
-            >
-              {/* MODAL HEADER */}
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '12px',
-                  marginBottom: '12px',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div
-                    style={{
-                      width: '38px',
-                      height: '38px',
-                      borderRadius: '10px',
-                      background: 'rgba(16, 185, 129, 0.12)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: '#059669',
-                    }}
-                  >
-                    <Layers size={22} />
-                  </div>
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 750, color: 'var(--foreground, #0f172a)' }}>
-                      Thêm Collocation vào Bộ từ (Deck)
-                    </h3>
-                    <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--muted, #64748b)' }}>
-                      Chỉ cần nhập cụm từ — Hệ thống tự động điền Head Word, Tail Chunk, CEFR, nghĩa & nhiều câu ví dụ phong phú
-                    </p>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#475569', whiteSpace: 'nowrap' }}>
-                    Target Deck:
-                  </label>
-                  {isCreatingCustomDeck ? (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <input
-                        type="text"
-                        className="input-field"
-                        style={{
-                          padding: '0 8px',
-                          fontSize: '11.5px',
-                          height: '30px',
-                          width: '160px',
-                          margin: 0,
-                          boxSizing: 'border-box',
-                          borderRadius: '6px',
-                        }}
-                        placeholder="Nhập tên Deck..."
-                        value={inlineDeckTitle}
-                        onChange={(e) => setInlineDeckTitle(e.target.value)}
-                        autoFocus
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            handleSaveInlineDeck()
-                          } else if (e.key === 'Escape') {
-                            setIsCreatingCustomDeck(false)
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        style={{
-                          height: '30px',
-                          padding: '0 12px',
-                          fontSize: '11.5px',
-                          fontWeight: 600,
-                          borderRadius: '6px',
-                          background: '#10b981',
-                          color: '#ffffff',
-                          border: 'none',
-                          cursor: 'pointer',
-                        }}
-                        onClick={handleSaveInlineDeck}
-                      >
-                        Lưu
-                      </button>
-                      <button
-                        type="button"
-                        style={{
-                          height: '30px',
-                          padding: '0 12px',
-                          fontSize: '11.5px',
-                          fontWeight: 600,
-                          borderRadius: '6px',
-                          background: '#ffffff',
-                          color: '#475569',
-                          border: '1px solid #cbd5e1',
-                          cursor: 'pointer',
-                        }}
-                        onClick={() => setIsCreatingCustomDeck(false)}
-                      >
-                        Hủy
-                      </button>
-                    </div>
-                  ) : (
-                    <select
-                      className="select-field"
-                      style={{ padding: '4px 8px', fontSize: '11.5px', width: 'auto', minWidth: '180px' }}
-                      value={selectedDeckId || ''}
-                      onChange={(e) => handleDeckSelectChange(e.target.value)}
-                    >
-                      <optgroup label="Danh sách Deck hiện có">
-                        {decksList.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.title} ({d.cardCount || 0} từ)
-                          </option>
-                        ))}
-                      </optgroup>
-                      <optgroup label="＋ Tạo Deck mới">
-                        <option value="CREATE_CUSTOM">＋ Tạo Deck mới (Tự đặt tên...)</option>
-                        <option value="CREATE_AUTO">
-                          ＋ Tạo Deck tự động (Deck {new Date().toLocaleDateString('vi-VN')})
-                        </option>
-                      </optgroup>
-                    </select>
-                  )}
-
-                  {collocTab === 'grid' && (
-                    <>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        style={{ padding: '4px 8px', fontSize: '11px', height: '30px', gap: '4px' }}
-                        onClick={resetCollocExcelGrid}
-                        title="Làm mới danh sách bảng"
-                      >
-                        <RefreshCw size={13} /> Làm mới
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        style={{ padding: '4px 8px', fontSize: '11px', height: '30px', gap: '4px' }}
-                        onClick={() => addCollocExcelRow(5)}
-                      >
-                        <Plus size={13} /> Thêm 5 hàng
-                      </button>
-                    </>
-                  )}
-
-                  <button className="modal-close" onClick={() => setShowCollocationModal(false)}>
-                    <X size={18} />
-                  </button>
-                </div>
-              </div>
-
-              {/* TABS NAVIGATION */}
-              <div
-                style={{
-                  display: 'flex',
-                  gap: '6px',
-                  padding: '8px 12px',
-                  background: 'var(--bg-card-secondary, #f8fafc)',
-                  border: '1px solid var(--border, #e2e8f0)',
-                  borderRadius: '10px',
-                  marginBottom: '10px',
-                  alignItems: 'center',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setCollocTab('grid')}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: '8px',
-                    fontSize: '12.5px',
-                    fontWeight: 650,
-                    border: 'none',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: collocTab === 'grid' ? '#10b981' : 'transparent',
-                    color: collocTab === 'grid' ? '#ffffff' : 'var(--muted, #64748b)',
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  <Sparkles size={15} /> Bảng nhập Collocation (Tự động điền ⚡)
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setCollocTab('batch')}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: '8px',
-                    fontSize: '12.5px',
-                    fontWeight: 650,
-                    border: 'none',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: collocTab === 'batch' ? '#10b981' : 'transparent',
-                    color: collocTab === 'batch' ? '#ffffff' : 'var(--muted, #64748b)',
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  <SlidersHorizontal size={15} /> Dán danh sách cụm từ (Nhập nhanh)
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setCollocTab('library')}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: '8px',
-                    fontSize: '12.5px',
-                    fontWeight: 650,
-                    border: 'none',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    background: collocTab === 'library' ? '#10b981' : 'transparent',
-                    color: collocTab === 'library' ? '#ffffff' : 'var(--muted, #64748b)',
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  <BookOpen size={15} /> Thư viện Collocations ({INITIAL_COLLOCATIONS.length}+ cụm từ)
-                </button>
-              </div>
-
-              {/* TAB 1: SPREADSHEET AUTO-ENRICHMENT GRID */}
-              {collocTab === 'grid' && (
-                <form onSubmit={handleSaveCollocExcelBatch} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-                  {/* INSTRUCTION BANNER */}
-                  <div
-                    style={{
-                      background: '#ecfdf5',
-                      border: '1px solid #a7f3d0',
-                      borderRadius: '8px',
-                      padding: '8px 12px',
-                      fontSize: '12px',
-                      color: '#065f46',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      marginBottom: '8px',
-                    }}
-                  >
-                    <span style={{ fontSize: '15px' }}>💡</span>
-                    <span>
-                      <strong>Hướng dẫn:</strong> Bạn chỉ cần nhập <strong>COLLOCATION PHRASE *</strong> (ví dụ: <em>take advantage of</em>, <em>reach an agreement</em>, <em>bitterly cold</em>...). Hệ thống sẽ <strong>tự động phân tích</strong> Head Word + Tail Chunk, cấp độ CEFR ⚡, nghĩa tiếng Việt ⚡ và <strong>lấy nhiều câu ví dụ phong phú</strong> (3-4 câu đa dạng ngữ cảnh) ⚡ phục vụ ôn tập!
-                    </span>
-                  </div>
-
-                  {/* EXCEL SPREADSHEET TABLE GRID FOR COLLOCATIONS */}
-                  <div className="excel-grid-table" style={{ flex: 1, maxHeight: 'calc(92vh - 280px)' }}>
-                    <div className="excel-colloc-head">
-                      <span>#</span>
-                      <span>COLLOCATION PHRASE *</span>
-                      <span>HEAD WORD ⚡</span>
-                      <span>TAIL CHUNK ⚡</span>
-                      <span>LEVEL ⚡</span>
-                      <span>TOPIC ⚡</span>
-                      <span>VIETNAMESE ⚡</span>
-                      <span>DEFINITION ⚡</span>
-                      <span>EXAMPLES (3-4 CÂU ĐA DẠNG) ⚡</span>
-                      <span />
-                    </div>
-
-                    <div className="excel-body">
-                      {collocExcelRows.map((row, idx) => (
-                        <div className="excel-colloc-row" key={row.id}>
-                          <span className="row-num">{idx + 1}</span>
-
-                          {/* COLLOCATION PHRASE (USER INPUT TRIGGER) */}
-                          <input
-                            className="excel-input colloc-phrase-cell"
-                            placeholder="Nhập cụm từ (e.g. reach an agreement)"
-                            value={row.phrase}
-                            onChange={(e) => handleCollocExcelCellChange(idx, 'phrase', e.target.value)}
-                            onBlur={() => {
-                              if (row.phrase && row.phrase.trim().length >= 2 && (!row.vietnamese || !row.exampleSentences)) {
-                                fetchLiveCollocEnrichment(idx, row.phrase)
-                              }
-                            }}
-                          />
-
-                          {/* HEAD WORD */}
-                          <input
-                            className="excel-input auto-cell"
-                            placeholder="Từ chính (reach)"
-                            value={row.headWord}
-                            onChange={(e) => handleCollocExcelCellChange(idx, 'headWord', e.target.value)}
-                          />
-
-                          {/* TAIL CHUNK */}
-                          <input
-                            className="excel-input auto-cell"
-                            placeholder="Cụm đi kèm (an agreement)"
-                            value={row.tailChunk}
-                            onChange={(e) => handleCollocExcelCellChange(idx, 'tailChunk', e.target.value)}
-                          />
-
-                          {/* LEVEL BADGE */}
-                          <div className="excel-level-cell" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                padding: '4px 6px',
-                                borderRadius: '6px',
-                                fontSize: '11px',
-                                textAlign: 'center',
-                                width: '100%',
-                                boxSizing: 'border-box',
-                                userSelect: 'none',
-                                ...getLevelRedStyle(row.level || 'B2'),
-                              }}
-                              title="Cấp độ CEFR tự động"
-                            >
-                              {row.level || 'B2'}
-                            </span>
-                          </div>
-
-                          {/* TOPIC */}
-                          <input
-                            className="excel-input auto-cell"
-                            placeholder="Chủ đề (Business)"
-                            value={row.topic}
-                            onChange={(e) => handleCollocExcelCellChange(idx, 'topic', e.target.value)}
-                          />
-
-                          {/* VIETNAMESE */}
-                          <textarea
-                            className="excel-textarea auto-cell"
-                            rows={3}
-                            placeholder="Nghĩa tiếng Việt"
-                            value={row.vietnamese}
-                            onChange={(e) => handleCollocExcelCellChange(idx, 'vietnamese', e.target.value)}
-                          />
-
-                          {/* DEFINITION */}
-                          <textarea
-                            className="excel-textarea auto-cell"
-                            rows={3}
-                            placeholder="English definition"
-                            value={row.englishDef}
-                            onChange={(e) => handleCollocExcelCellChange(idx, 'englishDef', e.target.value)}
-                          />
-
-                          {/* DIVERSE MULTI-LINE EXAMPLES */}
-                          <textarea
-                            className="excel-textarea auto-cell"
-                            rows={3}
-                            style={{ minHeight: '65px', fontSize: '11px', lineHeight: '1.4' }}
-                            placeholder={`1. Câu ví dụ ngữ cảnh 1...\n2. Câu ví dụ ngữ cảnh 2...\n3. Câu ví dụ ngữ cảnh 3...`}
-                            value={row.exampleSentences}
-                            onChange={(e) => handleCollocExcelCellChange(idx, 'exampleSentences', e.target.value)}
-                          />
-
-                          {/* DELETE ROW */}
-                          <button
-                            type="button"
-                            className="delete-row-btn"
-                            title="Xóa hàng này"
-                            onClick={() => removeCollocExcelRow(idx)}
-                          >
-                            <X size={14} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* MODAL FOOTER */}
-                  <div className="modal-actions" style={{ marginTop: '14px' }}>
-                    <span style={{ fontSize: '11.5px', color: '#059669', fontWeight: 650 }}>
-                      ⚡ Đã sẵn sàng {collocExcelRows.filter((r) => r.phrase && r.phrase.trim().length > 0).length} Collocations (có câu ví dụ đa dạng) để thêm vào Deck
-                    </span>
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button type="button" className="secondary-button" onClick={() => setShowCollocationModal(false)}>
-                        Hủy
-                      </button>
-                      <button
-                        type="submit"
-                        className="hero-action"
-                        style={{
-                          background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                          borderColor: '#059669',
-                          color: '#ffffff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                        }}
-                        disabled={
-                          isSubmitting ||
-                          collocExcelRows.filter((r) => r.phrase && r.phrase.trim().length > 0).length === 0
-                        }
-                      >
-                        {isSubmitting ? (
-                          <>
-                            <Loader2 size={16} className="animate-spin" /> Đang lưu...
-                          </>
-                        ) : (
-                          <>
-                            <Sparkles size={16} />
-                            {`Lưu tất cả (${collocExcelRows.filter((r) => r.phrase && r.phrase.trim().length > 0).length}) Collocations vào Deck`}
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </form>
-              )}
-
-              {/* TAB 2: BATCH PASTE CONTENT */}
-              {collocTab === 'batch' && (
-                <div
-                  style={{
-                    padding: '12px 4px',
-                    overflowY: 'auto',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '12px',
-                    flex: 1,
-                  }}
-                >
-                  <div
-                    style={{
-                      background: '#f0fdf4',
-                      border: '1px solid #bbf7d0',
-                      borderRadius: '8px',
-                      padding: '10px 14px',
-                      fontSize: '12px',
-                      color: '#15803d',
-                      lineHeight: '1.6',
-                    }}
-                  >
-                    <strong>💡 Hướng dẫn dán danh sách:</strong> Bạn chỉ cần dán danh sách cụm từ (mỗi dòng một cụm, ví dụ: <code>take advantage of</code>, <code>reach an agreement</code>, <code>make an effort</code>...).
-                    <br />
-                    Bấm nút <strong>"⚡ Tự động lấy toàn bộ thông tin & Chuyển sang bảng"</strong> để hệ thống tự động phân tích và sinh 3-4 câu ví dụ đa dạng cho từng cụm!
-                  </div>
-
-                  <div className="form-group" style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-                    <label style={{ fontSize: '12.5px', fontWeight: 700, color: 'var(--foreground, #0f172a)' }}>
-                      Dán danh sách cụm từ vào đây:
-                    </label>
-                    <textarea
-                      className="textarea-field"
-                      style={{
-                        minHeight: '220px',
-                        fontFamily: 'monospace',
-                        fontSize: '12.5px',
-                        flex: 1,
-                        lineHeight: '1.5',
-                      }}
-                      placeholder={`take advantage of\nreach an agreement\nmake an effort\nheavy rain\nbitterly cold\ndeeply rooted`}
-                      value={batchCollocText}
-                      onChange={(e) => setBatchCollocText(e.target.value)}
-                      required
-                    />
-                  </div>
-
-                  <div className="modal-actions" style={{ marginTop: 'auto', paddingTop: '12px' }}>
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => setShowCollocationModal(false)}
-                    >
-                      Hủy
-                    </button>
-
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      style={{
-                        borderColor: '#10b981',
-                        color: '#059669',
-                        fontWeight: 650,
-                      }}
-                      disabled={isSubmitting || !batchCollocText.trim()}
-                      onClick={handleSaveBatchCollocations}
-                    >
-                      Lưu trực tiếp vào Deck
-                    </button>
-
-                    <button
-                      type="button"
-                      className="hero-action"
-                      style={{
-                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                        borderColor: '#059669',
-                        color: '#ffffff',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '6px',
-                      }}
-                      disabled={isBatchEnriching || !batchCollocText.trim()}
-                      onClick={handleBatchEnrichAndPopulate}
-                    >
-                      {isBatchEnriching ? (
-                        <>
-                          <Loader2 size={16} className="animate-spin" /> Đang phân tích & sinh ví dụ...
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles size={16} /> ⚡ Tự động lấy toàn bộ thông tin & Chuyển sang bảng
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* TAB 3: LIBRARY CONTENT */}
-              {collocTab === 'library' && (
-                <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-                  {/* FILTERS & SEARCH TOOLBAR */}
-                  <div
-                    style={{
-                      padding: '12px 20px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '12px',
-                      flexWrap: 'wrap',
-                      background: 'var(--card, #ffffff)',
-                      borderBottom: '1px solid var(--border, #e2e8f0)',
-                    }}
-                  >
-                    <div style={{ flex: '1 1 240px', position: 'relative' }}>
-                      <Search
-                        size={16}
-                        style={{
-                          position: 'absolute',
-                          left: '10px',
-                          top: '50%',
-                          transform: 'translateY(-50%)',
-                          color: 'var(--muted, #94a3b8)',
-                        }}
-                      />
-                      <input
-                        type="text"
-                        placeholder="Tìm theo cụm từ, head word, nghĩa tiếng Việt..."
-                        value={collocSearch}
-                        onChange={(e) => {
-                          setCollocSearch(e.target.value)
-                          setCollocPage(1)
-                        }}
-                        style={{
-                          width: '100%',
-                          boxSizing: 'border-box',
-                          padding: '7px 10px 7px 32px',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border, #cbd5e1)',
-                          fontSize: '12.5px',
-                          background: 'var(--card, #ffffff)',
-                          color: 'var(--foreground, #0f172a)',
-                          outline: 'none',
-                        }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <select
-                        value={selectedCollocTopic}
-                        onChange={(e) => {
-                          setSelectedCollocTopic(e.target.value)
-                          setCollocPage(1)
-                        }}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border, #cbd5e1)',
-                          fontSize: '12px',
-                          fontWeight: 500,
-                          background: 'var(--card, #ffffff)',
-                          color: 'var(--foreground, #0f172a)',
-                        }}
-                      >
-                        <option value="ALL">Tất cả chủ đề ({allCollocTopics.length})</option>
-                        {allCollocTopics.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-
-                      <select
-                        value={selectedCollocCefr}
-                        onChange={(e) => {
-                          setSelectedCollocCefr(e.target.value)
-                          setCollocPage(1)
-                        }}
-                        style={{
-                          padding: '6px 10px',
-                          borderRadius: '8px',
-                          border: '1px solid var(--border, #cbd5e1)',
-                          fontSize: '12px',
-                          fontWeight: 600,
-                          background: 'var(--card, #ffffff)',
-                          color: 'var(--foreground, #0f172a)',
-                        }}
-                      >
-                        <option value="ALL">Tất cả CEFR</option>
-                        <option value="B1">B1 (Intermediate)</option>
-                        <option value="B2">B2 (Upper-Int)</option>
-                        <option value="C1">C1 (Advanced)</option>
-                        <option value="C2">C2 (Proficiency)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* SELECTION ACTIONS & COUNTER BAR */}
-                  <div
-                    style={{
-                      padding: '8px 20px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      background: 'var(--bg-card-secondary, #f8fafc)',
-                      borderBottom: '1px solid var(--border, #e2e8f0)',
-                      fontSize: '12px',
-                      flexWrap: 'wrap',
-                      gap: '8px',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <button
-                        type="button"
-                        onClick={toggleSelectAllPage}
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid var(--border, #cbd5e1)',
-                          background: 'var(--card, #ffffff)',
-                          color: 'var(--foreground, #0f172a)',
-                          cursor: 'pointer',
-                          fontSize: '11.5px',
-                          fontWeight: 600,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        <CheckSquare size={13} />
-                        {paginatedCollocations.length > 0 &&
-                        paginatedCollocations.every((c) => selectedCollocIds.has(c.id))
-                          ? 'Bỏ chọn trang này'
-                          : 'Chọn cả trang này'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={selectAllFiltered}
-                        style={{
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          border: '1px solid var(--border, #cbd5e1)',
-                          background: 'var(--card, #ffffff)',
-                          color: 'var(--foreground, #0f172a)',
-                          cursor: 'pointer',
-                          fontSize: '11.5px',
-                          fontWeight: 600,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        <CheckCheck size={13} /> Chọn tất cả ({filteredCollocations.length})
-                      </button>
-
-                      {selectedCollocIds.size > 0 && (
-                        <button
-                          type="button"
-                          onClick={deselectAllCollocs}
-                          style={{
-                            padding: '3px 8px',
-                            borderRadius: '6px',
-                            border: '1px solid #fca5a5',
-                            background: '#fef2f2',
-                            color: '#dc2626',
-                            cursor: 'pointer',
-                            fontSize: '11.5px',
-                            fontWeight: 600,
-                          }}
-                        >
-                          Bỏ chọn tất cả
-                        </button>
-                      )}
-                    </div>
-
-                    <div style={{ fontWeight: 650, color: selectedCollocIds.size > 0 ? '#059669' : 'var(--muted, #64748b)' }}>
-                      Đã chọn: <span style={{ color: '#059669', fontSize: '13px' }}>{selectedCollocIds.size}</span> / {filteredCollocations.length} cụm từ
-                    </div>
-                  </div>
-
-                  {/* COLLOCATIONS LIST VIEW */}
-                  <div
-                    style={{
-                      flex: 1,
-                      overflowY: 'auto',
-                      padding: '12px 20px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '8px',
-                    }}
-                  >
-                    {filteredCollocations.length === 0 ? (
-                      <div style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--muted, #64748b)' }}>
-                        <BookOpen size={32} style={{ margin: '0 auto 8px', opacity: 0.5 }} />
-                        <p style={{ margin: 0, fontWeight: 500 }}>Không tìm thấy Collocation nào phù hợp bộ lọc.</p>
-                      </div>
-                    ) : (
-                      paginatedCollocations.map((item) => {
-                        const isSelected = selectedCollocIds.has(item.id)
-                        return (
-                          <div
-                            key={item.id}
-                            onClick={() => toggleCollocSelect(item.id)}
-                            style={{
-                              padding: '12px 14px',
-                              borderRadius: '10px',
-                              border: isSelected
-                                ? '1.5px solid #10b981'
-                                : '1px solid var(--border, #e2e8f0)',
-                              background: isSelected
-                                ? 'rgba(16, 185, 129, 0.06)'
-                                : 'var(--card, #ffffff)',
-                              display: 'flex',
-                              alignItems: 'flex-start',
-                              gap: '12px',
-                              cursor: 'pointer',
-                              transition: 'all 0.15s ease',
-                            }}
-                          >
-                            <div style={{ marginTop: '2px' }}>
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => toggleCollocSelect(item.id)}
-                                onClick={(e) => e.stopPropagation()}
-                                style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: '#10b981' }}
-                              />
-                            </div>
-
-                            <div style={{ flex: 1 }}>
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: '8px',
-                                  flexWrap: 'wrap',
-                                }}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                  <strong
-                                    style={{
-                                      fontSize: '14.5px',
-                                      color: isSelected ? '#047857' : 'var(--foreground, #0f172a)',
-                                    }}
-                                  >
-                                    {item.full_phrase}
-                                  </strong>
-                                  <span
-                                    style={{
-                                      fontSize: '11px',
-                                      padding: '2px 6px',
-                                      borderRadius: '4px',
-                                      background: 'var(--bg-card-secondary, #f1f5f9)',
-                                      color: 'var(--muted, #475569)',
-                                      fontFamily: 'monospace',
-                                    }}
-                                  >
-                                    {item.head_word} + {item.tail_chunk}
-                                  </span>
-                                </div>
-
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  <span
-                                    style={{
-                                      padding: '2px 8px',
-                                      borderRadius: '6px',
-                                      fontSize: '11px',
-                                      ...getLevelRedStyle(item.cefr_level || 'B2'),
-                                    }}
-                                  >
-                                    {item.cefr_level || 'B2'}
-                                  </span>
-                                  <span
-                                    style={{
-                                      padding: '2px 8px',
-                                      borderRadius: '6px',
-                                      fontSize: '11px',
-                                      fontWeight: 600,
-                                      background: 'rgba(99, 102, 241, 0.1)',
-                                      color: '#4f46e5',
-                                      border: '1px solid rgba(99, 102, 241, 0.2)',
-                                    }}
-                                  >
-                                    {item.category || item.ielts_topic}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div style={{ marginTop: '4px', fontSize: '13px', color: 'var(--foreground, #334155)' }}>
-                                <strong style={{ color: '#0f766e' }}>Nghĩa:</strong> {item.meaning_vi}
-                              </div>
-
-                              {item.example_sentence && (
-                                <div
-                                  style={{
-                                    marginTop: '4px',
-                                    fontSize: '12px',
-                                    color: 'var(--muted, #64748b)',
-                                    fontStyle: 'italic',
-                                  }}
-                                >
-                                  "{item.example_sentence}"
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        )
-                      })
-                    )}
-                  </div>
-
-                  {/* PAGINATION & BOTTOM ACTION */}
-                  <div
-                    style={{
-                      padding: '12px 20px',
-                      borderTop: '1px solid var(--border, #e2e8f0)',
-                      background: 'var(--card, #ffffff)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '12px',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <button
-                        type="button"
-                        onClick={() => setCollocPage((p) => Math.max(1, p - 1))}
-                        disabled={safeCollocPage <= 1}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: '6px',
-                          border: '1px solid var(--border, #cbd5e1)',
-                          background: safeCollocPage <= 1 ? 'transparent' : 'var(--card, #ffffff)',
-                          cursor: safeCollocPage <= 1 ? 'not-allowed' : 'pointer',
-                          opacity: safeCollocPage <= 1 ? 0.4 : 1,
-                          fontSize: '12px',
-                          fontWeight: 600,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        <ChevronLeft size={14} /> Trước
-                      </button>
-
-                      <span style={{ fontSize: '12px', fontWeight: 650, color: 'var(--foreground, #0f172a)' }}>
-                        Trang {safeCollocPage} / {totalCollocPages}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => setCollocPage((p) => Math.min(totalCollocPages, p + 1))}
-                        disabled={safeCollocPage >= totalCollocPages}
-                        style={{
-                          padding: '5px 10px',
-                          borderRadius: '6px',
-                          border: '1px solid var(--border, #cbd5e1)',
-                          background: safeCollocPage >= totalCollocPages ? 'transparent' : 'var(--card, #ffffff)',
-                          cursor: safeCollocPage >= totalCollocPages ? 'not-allowed' : 'pointer',
-                          opacity: safeCollocPage >= totalCollocPages ? 0.4 : 1,
-                          fontSize: '12px',
-                          fontWeight: 600,
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                        }}
-                      >
-                        Sau <ChevronRight size={14} />
-                      </button>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '8px' }}>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        onClick={() => setShowCollocationModal(false)}
-                      >
-                        Đóng
-                      </button>
-                      <button
-                        type="button"
-                        className="hero-action"
-                        style={{
-                          background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                          borderColor: '#059669',
-                          color: '#ffffff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                        }}
-                        disabled={selectedCollocIds.size === 0 || isSubmitting}
-                        onClick={handleImportLibraryCollocations}
-                      >
-                        {isSubmitting ? (
-                          <>
-                            <Loader2 size={16} className="animate-spin" /> Đang thêm...
-                          </>
-                        ) : (
-                          <>
-                            <Plus size={16} /> Thêm {selectedCollocIds.size} Collocations vào Deck
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-
-            </div>
-          </div>
-        </ClientPortal>
-      )}
     </div>
   )
 }
@@ -7202,6 +5615,7 @@ function Analytics() {
   const [loading, setLoading] = useState(!cachedAnalyticsData)
   const [historyTab, setHistoryTab] = useState<'sentences' | 'paragraphs'>('sentences')
   const [expandedParaId, setExpandedParaId] = useState<string | null>(null)
+  const [hoveredTrendIdx, setHoveredTrendIdx] = useState<number | null>(null)
 
   useEffect(() => {
     fetch('/api/analytics/overview')
@@ -7281,56 +5695,248 @@ function Analytics() {
       {/* 2. Memory Breakdown & Trend Line Section (First section after metric cards) */}
       <div className="analytics-grid" style={{ marginTop: '0', marginBottom: '28px', flex: '0 0 auto', alignItems: 'stretch' }}>
         <section className="panel chart-panel" style={{ height: 'auto', justifyContent: 'flex-start' }}>
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">ĐỘ BỀN TRÍ NHỚ TỪ VỰNG</p>
-              <h3>Xu hướng duy trì trí nhớ</h3>
-            </div>
-            <span className="chart-key">
-              <i /> Thống kê tiến độ ghi nhớ
-            </span>
-          </div>
-          <div className="line-chart" style={{ marginTop: '12px' }}>
-            <div className="chart-lines">
-              <span />
-              <span />
-              <span />
-              <span />
-              <span />
-            </div>
-            <svg viewBox="0 0 700 200" preserveAspectRatio="none" aria-label="Biểu đồ độ bền trí nhớ">
-              <defs>
-                <linearGradient id="chartGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.28" />
-                  <stop offset="100%" stopColor="#4f46e5" stopOpacity="0.0" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M0 150 C55 135 70 105 130 123 S205 62 260 92 S325 130 365 72 S440 85 480 52 S550 75 600 30 S665 46 700 18 L700 200 L0 200 Z"
-                fill="url(#chartGrad)"
-              />
-              <path
-                d="M0 150 C55 135 70 105 130 123 S205 62 260 92 S325 130 365 72 S440 85 480 52 S550 75 600 30 S665 46 700 18"
-                fill="none"
-                stroke="#4f46e5"
-                strokeWidth="3.5"
-                strokeLinecap="round"
-              />
-              <circle cx="130" cy="123" r="4.5" fill="#ffffff" stroke="#4f46e5" strokeWidth="3" />
-              <circle cx="260" cy="92" r="4.5" fill="#ffffff" stroke="#4f46e5" strokeWidth="3" />
-              <circle cx="365" cy="72" r="4.5" fill="#ffffff" stroke="#4f46e5" strokeWidth="3" />
-              <circle cx="480" cy="52" r="4.5" fill="#ffffff" stroke="#4f46e5" strokeWidth="3" />
-              <circle cx="600" cy="30" r="4.5" fill="#ffffff" stroke="#4f46e5" strokeWidth="3" />
-              <circle cx="700" cy="18" r="5" fill="#4f46e5" stroke="#ffffff" strokeWidth="2" />
-            </svg>
-            <div className="chart-labels">
-              <span>Tuần 1</span>
-              <span>Tuần 2</span>
-              <span>Tuần 3</span>
-              <span>Tuần 4</span>
-              <span>Hôm nay</span>
-            </div>
-          </div>
+          {(() => {
+            const trend = data?.memoryTrend || { granularity: 'day', avgStabilityDays: 0, points: [] }
+            const points: {
+              label: string
+              retentionRate: number | null
+              reviewCount: number
+              goodCount: number
+              avgInterval: number
+            }[] = Array.isArray(trend.points) ? trend.points : []
+
+            const W = 700
+            const H = 200
+            const padX = 24
+            const padTop = 18
+            const padBottom = 18
+            const usableW = W - padX * 2
+            const usableH = H - padTop - padBottom
+
+            const mapped = points.map((pt, idx) => {
+              const x = points.length > 1 ? padX + (idx / (points.length - 1)) * usableW : W / 2
+              const y =
+                pt.retentionRate !== null
+                  ? padTop + ((100 - Math.max(0, Math.min(100, pt.retentionRate))) / 100) * usableH
+                  : null
+              return { ...pt, x, y, idx }
+            })
+
+            const activePoints = mapped.filter((p) => p.y !== null) as Array<
+              (typeof mapped)[number] & { y: number; retentionRate: number }
+            >
+
+            // Build smooth cubic Bezier path across points with real data
+            let linePath = ''
+            let areaPath = ''
+            if (activePoints.length >= 2) {
+              linePath = `M ${activePoints[0].x.toFixed(1)} ${activePoints[0].y.toFixed(1)}`
+              for (let i = 1; i < activePoints.length; i++) {
+                const prev = activePoints[i - 1]
+                const curr = activePoints[i]
+                const midX = ((prev.x + curr.x) / 2).toFixed(1)
+                linePath += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${curr.y.toFixed(1)}, ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`
+              }
+              const first = activePoints[0]
+              const last = activePoints[activePoints.length - 1]
+              areaPath = `${linePath} L ${last.x.toFixed(1)} ${H} L ${first.x.toFixed(1)} ${H} Z`
+            }
+
+            const hoveredPt = hoveredTrendIdx !== null ? mapped[hoveredTrendIdx] : null
+
+            return (
+              <>
+                <div className="panel-header">
+                  <div>
+                    <p className="eyebrow">ĐỘ BỀN TRÍ NHỚ TỪ VỰNG</p>
+                    <h3>Xu hướng duy trì trí nhớ</h3>
+                  </div>
+                  <span className="chart-key">
+                    <i /> Tỷ lệ nhớ (%) · Độ bền TB: <b>{trend.avgStabilityDays ?? 0} ngày</b>
+                  </span>
+                </div>
+
+                {activePoints.length === 0 ? (
+                  <div
+                    style={{
+                      marginTop: '16px',
+                      minHeight: '150px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      textAlign: 'center',
+                      color: '#94a3b8',
+                      fontSize: '13px',
+                      border: '1px dashed rgba(148, 163, 184, 0.35)',
+                      borderRadius: '12px',
+                      padding: '20px',
+                    }}
+                  >
+                    <p style={{ margin: 0, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      Chưa có dữ liệu ôn tập gần đây
+                    </p>
+                    <p style={{ margin: '4px 0 0 0', fontSize: '12px' }}>
+                      Hãy hoàn thành một lượt Review để biểu đồ cập nhật tỷ lệ ghi nhớ thực tế của bạn.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="line-chart" style={{ marginTop: '12px', paddingLeft: '36px' }}>
+                    {/* Y-axis percentage ticks */}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: 0,
+                        top: 0,
+                        bottom: '20px',
+                        width: '32px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        fontSize: '9.5px',
+                        color: '#94a3b8',
+                        textAlign: 'right',
+                        paddingRight: '4px',
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      <span>100%</span>
+                      <span>75%</span>
+                      <span>50%</span>
+                      <span>25%</span>
+                      <span>0%</span>
+                    </div>
+
+                    <div className="chart-lines" style={{ left: '36px' }}>
+                      <span />
+                      <span />
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+
+                    {hoveredPt && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          top: '4px',
+                          right: '6px',
+                          zIndex: 10,
+                          background: 'rgba(15, 23, 42, 0.92)',
+                          color: '#f8fafc',
+                          padding: '6px 10px',
+                          borderRadius: '8px',
+                          fontSize: '11.5px',
+                          lineHeight: 1.45,
+                          pointerEvents: 'none',
+                          boxShadow: '0 6px 18px rgba(0,0,0,0.2)',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, color: '#a5b4fc' }}>{hoveredPt.label}</div>
+                        {hoveredPt.reviewCount > 0 ? (
+                          <>
+                            <div>
+                              Tỷ lệ nhớ: <b>{hoveredPt.retentionRate}%</b> ({hoveredPt.goodCount}/{hoveredPt.reviewCount} lượt)
+                            </div>
+                            <div style={{ opacity: 0.85 }}>Khoảng cách TB: {hoveredPt.avgInterval} ngày</div>
+                          </>
+                        ) : (
+                          <div style={{ opacity: 0.85 }}>Không có lượt ôn tập</div>
+                        )}
+                      </div>
+                    )}
+
+                    <svg
+                      viewBox={`0 0 ${W} ${H}`}
+                      preserveAspectRatio="none"
+                      aria-label="Biểu đồ độ bền trí nhớ thực tế"
+                      onMouseLeave={() => setHoveredTrendIdx(null)}
+                    >
+                      <defs>
+                        <linearGradient id="chartGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.28" />
+                          <stop offset="100%" stopColor="#4f46e5" stopOpacity="0.0" />
+                        </linearGradient>
+                      </defs>
+
+                      {areaPath && <path d={areaPath} fill="url(#chartGrad)" />}
+                      {linePath && (
+                        <path
+                          d={linePath}
+                          fill="none"
+                          stroke="#4f46e5"
+                          strokeWidth="3.5"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+
+                      {activePoints.length === 1 && (
+                        <line
+                          x1={padX}
+                          y1={activePoints[0].y}
+                          x2={W - padX}
+                          y2={activePoints[0].y}
+                          stroke="#4f46e5"
+                          strokeWidth="2"
+                          strokeDasharray="6 6"
+                          opacity="0.5"
+                        />
+                      )}
+
+                      {mapped.map((pt) => {
+                        const isHovered = hoveredTrendIdx === pt.idx
+                        const isLastActive =
+                          activePoints.length > 0 && activePoints[activePoints.length - 1].idx === pt.idx
+                        return (
+                          <g
+                            key={pt.idx}
+                            onMouseEnter={() => setHoveredTrendIdx(pt.idx)}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            {/* Invisible hit area for smooth hovering */}
+                            <rect
+                              x={pt.x - 32}
+                              y={0}
+                              width={64}
+                              height={H}
+                              fill="transparent"
+                            />
+                            {pt.y !== null ? (
+                              <circle
+                                cx={pt.x}
+                                cy={pt.y}
+                                r={isHovered ? 6.5 : isLastActive ? 5.5 : 4.5}
+                                fill={isLastActive || isHovered ? '#4f46e5' : '#ffffff'}
+                                stroke={isLastActive || isHovered ? '#ffffff' : '#4f46e5'}
+                                strokeWidth={isLastActive || isHovered ? 2.5 : 3}
+                              />
+                            ) : (
+                              <circle
+                                cx={pt.x}
+                                cy={H - padBottom}
+                                r={isHovered ? 4 : 3}
+                                fill="transparent"
+                                stroke="#cbd5e1"
+                                strokeWidth="1.5"
+                                strokeDasharray="2 2"
+                              />
+                            )}
+                          </g>
+                        )
+                      })}
+                    </svg>
+
+                    <div className="chart-labels">
+                      {mapped.map((pt) => (
+                        <span key={pt.idx}>{pt.label}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )
+          })()}
         </section>
 
         <section className="panel distribution-panel" style={{ height: 'auto', justifyContent: 'flex-start' }}>
@@ -8278,7 +6884,6 @@ export default function Page() {
         <div style={{ display: view === 'Translate' ? 'block' : 'none' }}>
           <Translate setView={setView} />
         </div>
-        {view === 'Collocations' && <CollocationMatcher />}
         {view === 'Topics' && (
           <TopicExplorer
             setView={setView}

@@ -308,6 +308,108 @@ export async function GET() {
       .sort()
       .map((dateKey) => uniqueCardsByDate[dateKey].size)
 
+    // 9. Memory Stability & Retention Trend (Real review_logs aggregation)
+    const formatShortDate = (d: Date) =>
+      `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+
+    const reviewedStates = srsStates.filter((s: any) => (s.repetition ?? 0) > 0)
+    const avgStabilityDays =
+      reviewedStates.length > 0
+        ? Math.round(
+            (reviewedStates.reduce((acc: number, s: any) => acc + (Number(s.interval) || 0), 0) /
+              reviewedStates.length) *
+              10
+          ) / 10
+        : 0
+
+    const todayUtc = new Date(`${todayStr}T00:00:00.000Z`)
+    const uniqueReviewDates = Array.from(new Set(reviewDates)).sort()
+    const oldestReviewDateStr = uniqueReviewDates[0]
+    const reviewSpanDays = oldestReviewDateStr
+      ? Math.round((todayUtc.getTime() - new Date(`${oldestReviewDateStr}T00:00:00.000Z`).getTime()) / (1000 * 3600 * 24))
+      : 0
+
+    // Pre-index review logs by YYYY-MM-DD
+    const reviewsByDate: Record<string, { total: number; good: number; intervalSum: number }> = {}
+    userReviewLogs.forEach((l: any) => {
+      const key = extractDateStr(l.createdAt)
+      if (!key) return
+      if (!reviewsByDate[key]) reviewsByDate[key] = { total: 0, good: 0, intervalSum: 0 }
+      reviewsByDate[key].total += 1
+      if ((l.rating ?? 0) >= 3) reviewsByDate[key].good += 1
+      reviewsByDate[key].intervalSum += Number(l.interval) || 0
+    })
+
+    // Decide granularity: 5 weekly buckets if user has > 14 days of review history spanning >= 2 weeks, else 7 daily buckets
+    const weeklyPoints: {
+      label: string
+      retentionRate: number | null
+      reviewCount: number
+      goodCount: number
+      avgInterval: number
+    }[] = []
+
+    let activeWeekCount = 0
+    for (let w = 4; w >= 0; w--) {
+      const endOffset = w * 7
+      const startOffset = endOffset + 6
+      let total = 0
+      let good = 0
+      let intervalSum = 0
+
+      for (let offset = startOffset; offset >= endOffset; offset--) {
+        const d = new Date(todayUtc)
+        d.setUTCDate(d.getUTCDate() - offset)
+        const key = extractDateStr(d.toISOString())
+        const bucket = reviewsByDate[key]
+        if (bucket) {
+          total += bucket.total
+          good += bucket.good
+          intervalSum += bucket.intervalSum
+        }
+      }
+
+      if (total > 0) activeWeekCount++
+      const startD = new Date(todayUtc)
+      startD.setUTCDate(startD.getUTCDate() - startOffset)
+      weeklyPoints.push({
+        label: w === 0 ? 'Tuần này' : formatShortDate(startD),
+        retentionRate: total > 0 ? Math.round((good / total) * 1000) / 10 : null,
+        reviewCount: total,
+        goodCount: good,
+        avgInterval: total > 0 ? Math.round((intervalSum / total) * 10) / 10 : 0,
+      })
+    }
+
+    const useWeekly = reviewSpanDays > 14 && activeWeekCount >= 2
+    let memoryTrendPoints = weeklyPoints
+
+    if (!useWeekly) {
+      memoryTrendPoints = []
+      for (let dOffset = 6; dOffset >= 0; dOffset--) {
+        const d = new Date(todayUtc)
+        d.setUTCDate(d.getUTCDate() - dOffset)
+        const key = extractDateStr(d.toISOString())
+        const bucket = reviewsByDate[key]
+        const total = bucket?.total || 0
+        const good = bucket?.good || 0
+        const intervalSum = bucket?.intervalSum || 0
+        memoryTrendPoints.push({
+          label: dOffset === 0 ? 'Hôm nay' : formatShortDate(d),
+          retentionRate: total > 0 ? Math.round((good / total) * 1000) / 10 : null,
+          reviewCount: total,
+          goodCount: good,
+          avgInterval: total > 0 ? Math.round((intervalSum / total) * 10) / 10 : 0,
+        })
+      }
+    }
+
+    const memoryTrend = {
+      granularity: useWeekly ? 'week' : 'day',
+      avgStabilityDays,
+      points: memoryTrendPoints,
+    }
+
     return NextResponse.json({
       streak: {
         current: realCurrentStreak,
@@ -331,6 +433,7 @@ export async function GET() {
         new: newCardsCount,
       },
       memoryCards,
+      memoryTrend,
       recentTranslations: sentenceLogs.slice(0, 10),
       activityMap,
       collocationsMastered: 12,
