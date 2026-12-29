@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { enrichVocabulary } from '@/services/vocabulary-pipeline';
+import { enrichVocabulary, isEnglishLeakText } from '@/services/vocabulary-pipeline';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,14 +38,19 @@ export async function GET(req: Request) {
       examples: [],
     };
 
-    // Combine distinct Vietnamese meanings (up to 4)
+    // Combine distinct Vietnamese meanings (up to 4), filtering out any English definition leaks
     const cleanViList: string[] = [];
     for (const d of defs) {
       if (!d.vietnameseMeaning) continue;
       const raw = d.vietnameseMeaning.trim();
       const parts = raw.split(/[;,/]/).map((p) => p.trim());
       for (const p of parts) {
-        if (p && !cleanViList.includes(p) && cleanViList.length < 4) {
+        if (
+          p &&
+          !isEnglishLeakText(p, d.englishMeaning) &&
+          !cleanViList.some((existing) => existing.toLowerCase() === p.toLowerCase()) &&
+          cleanViList.length < 4
+        ) {
           cleanViList.push(p);
         }
       }
@@ -53,7 +58,9 @@ export async function GET(req: Request) {
 
     const combinedVietnamese = cleanViList.length > 0
       ? cleanViList.join(', ')
-      : (primaryDef.vietnameseMeaning || '');
+      : (primaryDef.vietnameseMeaning && !isEnglishLeakText(primaryDef.vietnameseMeaning, primaryDef.englishMeaning)
+          ? primaryDef.vietnameseMeaning
+          : '');
 
     // English Definition
     const englishMeanings = defs
