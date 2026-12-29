@@ -150,7 +150,7 @@ export async function scrapeCambridge(word: string, targetPos?: string): Promise
       definitions.push({
         cefrLevel,
         englishMeaning,
-        vietnameseMeaning: vietnameseMeaning || englishMeaning,
+        vietnameseMeaning: vietnameseMeaning || '',
         examples: examples.slice(0, 3),
       });
     }

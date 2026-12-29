@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { enrichVocabulary } from '@/services/vocabulary-pipeline';
+import { enrichVocabulary, sanitizeVietnameseMeaning } from '@/services/vocabulary-pipeline';
 import { db } from '@/lib/db';
 import * as sqliteSchema from '@/lib/db/schema';
 import * as pgSchema from '@/lib/db/pg_schema';
@@ -27,10 +27,10 @@ export async function POST(req: Request) {
     };
 
     const vietnameseMeanings = top3Defs
-      .map((d) => d.vietnameseMeaning)
+      .map((d) => sanitizeVietnameseMeaning(d.vietnameseMeaning || '', d.englishMeaning))
       .filter((v, i, self) => Boolean(v) && self.indexOf(v) === i);
 
-    const vietnameseDefinition = vietnameseMeanings.length > 0 ? vietnameseMeanings.join('; ') : primaryDef.englishMeaning;
+    const vietnameseDefinition = vietnameseMeanings.length > 0 ? vietnameseMeanings.join('; ') : '';
     const englishMeaning = top3Defs.map((d) => d.englishMeaning).filter(Boolean).join(' | ') || primaryDef.englishMeaning;
     const example = top3Defs.flatMap((d) => d.examples)[0] || primaryDef.examples[0] || '';
 

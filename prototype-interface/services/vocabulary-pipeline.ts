@@ -9,6 +9,37 @@ import { VocabularyMetadata } from '../types/vocabulary';
 const pipelineCache = new Map<string, { data: VocabularyMetadata; timestamp: number }>();
 const CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 
+const VI_DIACRITIC_REGEX = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+
+export function isEnglishLeakText(text: string, englishRef?: string): boolean {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (englishRef && trimmed.toLowerCase() === englishRef.trim().toLowerCase()) return true;
+  if (VI_DIACRITIC_REGEX.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/).filter((w) => /[a-zA-Z]/.test(w));
+  if (words.length >= 3) return true;
+  if (words.length === 2 && (/^(the|to|someone|something)\s+/i.test(trimmed) || /[a-zA-Z]{6,}\s+[a-zA-Z]{4,}/.test(trimmed))) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeVietnameseMeaning(raw: string, englishRef?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const parts = raw
+    .split(/[;,/]/)
+    .map((p) => p.trim())
+    .filter((p) => Boolean(p) && !isEnglishLeakText(p, englishRef));
+  const unique: string[] = [];
+  for (const p of parts) {
+    if (!unique.some((u) => u.toLowerCase() === p.toLowerCase())) {
+      unique.push(p);
+    }
+  }
+  return unique.join(', ');
+}
+
 export async function enrichVocabulary(word: string, targetPos?: string): Promise<VocabularyMetadata> {
   const cleanInputWord = word.trim();
   const cacheKey = `${cleanInputWord.toLowerCase()}_${(targetPos || '').toLowerCase()}`;
@@ -42,7 +73,7 @@ export async function enrichVocabulary(word: string, targetPos?: string): Promis
   const definitions = cambridgeData?.definitions || [];
   const primaryDef = definitions[0];
 
-  const isEnglishLeak = primaryDef?.vietnameseMeaning && /[a-zA-Z]{6,}\s+[a-zA-Z]{4,}/.test(primaryDef.vietnameseMeaning);
+  const isEnglishLeak = primaryDef?.vietnameseMeaning && isEnglishLeakText(primaryDef.vietnameseMeaning, primaryDef.englishMeaning);
 
   // Identify missing or incomplete dictionary columns
   const missingVietnamese =
@@ -81,16 +112,17 @@ export async function enrichVocabulary(word: string, targetPos?: string): Promis
   // Determine best Vietnamese Meaning (Multiple comma-separated meanings, strictly matching targetPos if provided)
   let bestVietnamese = '';
   if (targetPos) {
-    bestVietnamese = geminiData?.vietnameseMeaning || fullDict.vietnameseMeaning || '';
+    bestVietnamese = sanitizeVietnameseMeaning(geminiData?.vietnameseMeaning || '') || sanitizeVietnameseMeaning(fullDict.vietnameseMeaning || '');
   } else {
-    bestVietnamese = fullDict.vietnameseMeaning || geminiData?.vietnameseMeaning || '';
+    bestVietnamese = sanitizeVietnameseMeaning(fullDict.vietnameseMeaning || '') || sanitizeVietnameseMeaning(geminiData?.vietnameseMeaning || '');
   }
 
   if (!bestVietnamese && definitions.length > 0) {
     const cleanViMeanings: string[] = [];
     for (const d of definitions) {
-      if (d.vietnameseMeaning && !/[a-zA-Z]{6,}\s+[a-zA-Z]{4,}/.test(d.vietnameseMeaning)) {
-        const parts = d.vietnameseMeaning.split(/[;,/]/).map((p) => p.trim());
+      const cleaned = sanitizeVietnameseMeaning(d.vietnameseMeaning || '', d.englishMeaning);
+      if (cleaned) {
+        const parts = cleaned.split(/[;,/]/).map((p) => p.trim());
         for (const p of parts) {
           if (p && !cleanViMeanings.includes(p)) {
             cleanViMeanings.push(p);
@@ -100,7 +132,7 @@ export async function enrichVocabulary(word: string, targetPos?: string): Promis
     }
     bestVietnamese = cleanViMeanings.slice(0, 4).join(', ');
   }
-  if (!bestVietnamese && primaryDef?.vietnameseMeaning) {
+  if (!bestVietnamese && primaryDef?.vietnameseMeaning && !isEnglishLeakText(primaryDef.vietnameseMeaning, primaryDef.englishMeaning)) {
     bestVietnamese = primaryDef.vietnameseMeaning;
   }
 
@@ -165,15 +197,19 @@ export async function enrichVocabulary(word: string, targetPos?: string): Promis
     ];
   } else {
     finalDefinitions = finalDefinitions.map((def, idx) => {
+      const cleanedDefVi = sanitizeVietnameseMeaning(def.vietnameseMeaning || '', def.englishMeaning);
       if (idx === 0) {
         return {
           ...def,
-          vietnameseMeaning: bestVietnamese || def.vietnameseMeaning,
+          vietnameseMeaning: bestVietnamese || cleanedDefVi,
           englishMeaning: bestEnglish || def.englishMeaning,
           examples: bestExamples.length > 0 ? bestExamples.slice(0, 3) : (def.examples || []),
         };
       }
-      return def;
+      return {
+        ...def,
+        vietnameseMeaning: cleanedDefVi,
+      };
     });
   }
 
