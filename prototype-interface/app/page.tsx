@@ -573,7 +573,8 @@ function Review({
   onClearDeckFilter?: () => void
 }) {
   const BATCH_SIZE = 12
-  const SESSION_STORAGE_KEY = 'linguaflow_review_session_progress_v2'
+  const MAX_RETRIES_PER_CARD = 2
+  const SESSION_STORAGE_KEY = 'linguaflow_review_session_progress_v3'
 
   // Scope state: 'all' (Tất cả SRS) | 'topic' (Theo chủ đề) | 'deck' (Theo từng deck)
   const [reviewScope, setReviewScope] = useState<'all' | 'topic' | 'deck'>(
@@ -591,6 +592,8 @@ function Review({
   const [batchIndex, setBatchIndex] = useState(0)
   const [activeBatchQueue, setActiveBatchQueue] = useState<any[]>([])
   const [batchCompletedCardIds, setBatchCompletedCardIds] = useState<Set<string>>(new Set())
+  const [cardRetryCounts, setCardRetryCounts] = useState<Record<string, number>>({})
+  const [batchNeedsReviewCardIds, setBatchNeedsReviewCardIds] = useState<Set<string>>(new Set())
   const [gradedCardIds, setGradedCardIds] = useState<Set<string>>(new Set())
   const [currentIndex, setCurrentIndex] = useState(0)
   const [hasStartedBatch, setHasStartedBatch] = useState<boolean>(false)
@@ -664,6 +667,8 @@ function Review({
             setBatchIndex(parsed.batchIndex || 0)
             setActiveBatchQueue(parsed.activeBatchQueue)
             setBatchCompletedCardIds(new Set(parsed.batchCompletedCardIds || []))
+            setCardRetryCounts(parsed.cardRetryCounts || {})
+            setBatchNeedsReviewCardIds(new Set(parsed.batchNeedsReviewCardIds || []))
             setGradedCardIds(new Set(parsed.gradedCardIds || []))
             setCurrentIndex(parsed.currentIndex || 0)
             setHasStartedBatch(parsed.hasStartedBatch ?? false)
@@ -708,6 +713,8 @@ function Review({
         const firstBatch = chunked[0] || []
         setActiveBatchQueue([...firstBatch])
         setBatchCompletedCardIds(new Set())
+        setCardRetryCounts({})
+        setBatchNeedsReviewCardIds(new Set())
         setGradedCardIds(new Set())
         setCurrentIndex(0)
         setHasStartedBatch(false)
@@ -723,12 +730,12 @@ function Review({
       setReviewScope('deck')
       setSelectedDeckId(deckFilter.id)
       setSelectedDeckTitle(deckFilter.title)
-      fetchQueue(true, true, 'deck', undefined, deckFilter.id)
+      fetchQueue(false, true, 'deck', undefined, deckFilter.id)
     } else if (topicFilter) {
       setReviewScope('topic')
       setSelectedTopicId(topicFilter.id)
       setSelectedTopicName(topicFilter.name)
-      fetchQueue(true, true, 'topic', topicFilter.id, undefined)
+      fetchQueue(false, true, 'topic', topicFilter.id, undefined)
     } else {
       setReviewScope('all')
       fetchQueue(false, false, 'all')
@@ -747,13 +754,13 @@ function Review({
       const topicItem = flatTopics.find((t) => t.id === topicIdToUse)
       setSelectedTopicId(topicIdToUse)
       if (topicItem) setSelectedTopicName(topicItem.name.replace(/^[📁↳\s]+/, ''))
-      fetchQueue(true, true, 'topic', topicIdToUse, undefined)
+      fetchQueue(false, true, 'topic', topicIdToUse, undefined)
     } else if (newScope === 'deck') {
       const deckIdToUse = selectedDeckId || (availableDecks[0]?.id ?? '')
       const deckItem = availableDecks.find((d) => d.id === deckIdToUse)
       setSelectedDeckId(deckIdToUse)
       if (deckItem) setSelectedDeckTitle(deckItem.title)
-      fetchQueue(true, true, 'deck', undefined, deckIdToUse)
+      fetchQueue(false, true, 'deck', undefined, deckIdToUse)
     }
   }
 
@@ -761,14 +768,14 @@ function Review({
     setSelectedTopicId(newTopicId)
     const item = flatTopics.find((t) => t.id === newTopicId)
     if (item) setSelectedTopicName(item.name.replace(/^[📁↳\s]+/, ''))
-    fetchQueue(true, true, 'topic', newTopicId, undefined)
+    fetchQueue(false, true, 'topic', newTopicId, undefined)
   }
 
   const handleDeckChange = (newDeckId: string) => {
     setSelectedDeckId(newDeckId)
     const item = availableDecks.find((d) => d.id === newDeckId)
     if (item) setSelectedDeckTitle(item.title)
-    fetchQueue(true, true, 'deck', undefined, newDeckId)
+    fetchQueue(false, true, 'deck', undefined, newDeckId)
   }
 
   // Auto-save session progress on state change (debounced 500ms to avoid blocking card switching)
@@ -780,6 +787,8 @@ function Review({
           batchIndex,
           activeBatchQueue,
           batchCompletedCardIds: Array.from(batchCompletedCardIds),
+          cardRetryCounts,
+          batchNeedsReviewCardIds: Array.from(batchNeedsReviewCardIds),
           gradedCardIds: Array.from(gradedCardIds),
           currentIndex,
           fullQueue,
@@ -791,7 +800,7 @@ function Review({
       } catch {}
     }, 500)
     return () => clearTimeout(timer)
-  }, [batchIndex, activeBatchQueue, batchCompletedCardIds, gradedCardIds, currentIndex, fullQueue, batches, hasStartedBatch, loading, reviewScope])
+  }, [batchIndex, activeBatchQueue, batchCompletedCardIds, cardRetryCounts, batchNeedsReviewCardIds, gradedCardIds, currentIndex, fullQueue, batches, hasStartedBatch, loading, reviewScope])
 
   // Asset preloading for upcoming cards (images & audio)
   useEffect(() => {
@@ -908,26 +917,47 @@ function Review({
     }
   }
 
-  const recordCardResult = (rating: number) => {
-    if (!currentCard) return
+  const recordCardResult = (rating: number, isFillCorrect?: boolean): boolean => {
+    if (!currentCard) return false
     const cardId = currentCard.cardId
+    const passed = isFillCorrect !== undefined ? isFillCorrect : rating >= 2
 
-    if (rating >= 3) {
-      // Good or Easy (or correct fill-in): Mark card as completed in current batch
+    if (passed) {
+      // Hard (2), Good (3), Easy (4), or correct fill-in: Mark card as completed in current batch
       setBatchCompletedCardIds((prev) => {
         const next = new Set(prev)
         next.add(cardId)
         return next
       })
+      return false
     } else {
-      // Rating 1 (Again) or 2 (Hard) or Incorrect fill-in:
-      // Re-insert card 3 positions later in activeBatchQueue so user repeats it within this batch!
-      setActiveBatchQueue((prevQueue) => {
-        const insertOffset = Math.min(prevQueue.length, currentIndex + 3)
-        const updated = [...prevQueue]
-        updated.splice(insertOffset, 0, currentCard)
-        return updated
+      // Rating 1 (Again) or incorrect fill-in:
+      // Track as a card needing extra review and retry up to MAX_RETRIES_PER_CARD times
+      setBatchNeedsReviewCardIds((prev) => {
+        const next = new Set(prev)
+        next.add(cardId)
+        return next
       })
+
+      const prevRetries = cardRetryCounts[cardId] || 0
+      if (prevRetries < MAX_RETRIES_PER_CARD) {
+        setCardRetryCounts((prev) => ({ ...prev, [cardId]: prevRetries + 1 }))
+        setActiveBatchQueue((prevQueue) => {
+          const insertOffset = Math.min(prevQueue.length, currentIndex + 4)
+          const updated = [...prevQueue]
+          updated.splice(insertOffset, 0, currentCard)
+          return updated
+        })
+        return true
+      } else {
+        // Reached max retries for this batch: let the user move on (SRS already scheduled it for tomorrow)
+        setBatchCompletedCardIds((prev) => {
+          const next = new Set(prev)
+          next.add(cardId)
+          return next
+        })
+        return false
+      }
     }
   }
 
@@ -946,7 +976,7 @@ function Review({
         localStorage.removeItem(SESSION_STORAGE_KEY)
       } catch {}
     }
-    fetchQueue(reviewScope !== 'all', true, reviewScope, selectedTopicId, selectedDeckId)
+    fetchQueue(false, true, reviewScope, selectedTopicId, selectedDeckId)
   }
 
   const renderConfirmModal = () => {
@@ -1038,9 +1068,10 @@ function Review({
     )
   }
 
-  const advanceToNextCard = () => {
+  const advanceToNextCard = (didExtendQueue = false) => {
     resetCardState()
-    if (currentIndex + 1 < activeBatchQueue.length) {
+    const nextLen = activeBatchQueue.length + (didExtendQueue ? 1 : 0)
+    if (currentIndex + 1 < nextLen) {
       setCurrentIndex((prev) => prev + 1)
     }
   }
@@ -1052,6 +1083,8 @@ function Review({
       const nextBatchCards = batches[nextIdx] || []
       setActiveBatchQueue([...nextBatchCards])
       setBatchCompletedCardIds(new Set())
+      setCardRetryCounts({})
+      setBatchNeedsReviewCardIds(new Set())
       setCurrentIndex(0)
       setHasStartedBatch(false)
       resetCardState()
@@ -1061,7 +1094,7 @@ function Review({
   const handleGrade = (rating: number) => {
     if (!currentCard) return
 
-    if (rating >= 3) {
+    if (rating >= 2) {
       playSuccessChime()
     } else {
       playErrorChime()
@@ -1071,8 +1104,8 @@ function Review({
     const isFirstRatingInSession = !gradedCardIds.has(cardId)
 
     // Optimistic UI update: record result and advance IMMEDIATELY (0ms delay)
-    recordCardResult(rating)
-    advanceToNextCard()
+    const didRequeue = recordCardResult(rating)
+    advanceToNextCard(didRequeue)
 
     if (isFirstRatingInSession) {
       setGradedCardIds((prev) => {
@@ -1113,8 +1146,8 @@ function Review({
     const cardId = currentCard.cardId
     const isFirstRatingInSession = !gradedCardIds.has(cardId)
 
-    // State 2: Intra-batch in-memory RAM queue update (+1 progress if effectiveRating >= 3)
-    recordCardResult(effectiveRating)
+    // State 2: Intra-batch in-memory RAM queue update (bounded retries if incorrect)
+    recordCardResult(effectiveRating, evalRes.isCorrect)
 
     setFillResult({
       isCorrect: evalRes.isCorrect,
@@ -1320,7 +1353,7 @@ function Review({
 
           <h2 style={{ fontSize: '22px', fontWeight: 800, color: '#0f172a', margin: 0 }}>
             {isEmptyQueue
-              ? (reviewScope === 'topic' ? `Chủ đề "${selectedTopicName || 'này'}" chưa có từ vựng` : reviewScope === 'deck' ? `Bộ từ "${selectedDeckTitle || 'này'}" chưa có từ vựng` : 'Hiện tại chưa có từ vựng nào cần ôn')
+              ? (reviewScope === 'topic' ? `Chủ đề "${selectedTopicName || 'này'}" chưa có từ cần ôn` : reviewScope === 'deck' ? `Bộ từ "${selectedDeckTitle || 'này'}" chưa có từ cần ôn` : 'Hiện tại chưa có từ vựng nào cần ôn')
               : isFinal
               ? `Xuất sắc! Hoàn thành toàn bộ ${fullQueue.length} từ vựng${reviewScope === 'topic' ? ` của chủ đề "${selectedTopicName}"` : reviewScope === 'deck' ? ` của bộ từ "${selectedDeckTitle}"` : ''}`
               : `Hoàn thành Đợt ${batchIndex + 1} (${totalBatchUniqueCount}/${totalBatchUniqueCount} từ)!`}
@@ -1329,9 +1362,9 @@ function Review({
           <p style={{ fontSize: '13.5px', color: '#64748b', margin: 0, maxWidth: '460px', lineHeight: 1.5 }}>
             {isEmptyQueue
               ? (reviewScope === 'topic'
-                  ? `Chưa tìm thấy từ vựng nào thuộc chủ đề "${selectedTopicName}". Bạn có thể chọn chủ đề khác ở thanh chọn phía trên hoặc thêm từ vựng mới!`
+                  ? `Hiện không có từ vựng nào đến lịch ôn trong chủ đề "${selectedTopicName}". Bạn có thể bấm "Ôn Luyện Tự Do Thêm" để ôn toàn bộ từ trong chủ đề này hoặc chọn chủ đề khác!`
                   : reviewScope === 'deck'
-                  ? `Bộ từ "${selectedDeckTitle}" chưa có từ vựng. Bạn có thể chọn bộ từ khác ở thanh chọn phía trên hoặc thêm từ vựng mới vào deck!`
+                  ? `Hiện không có từ vựng nào đến lịch ôn trong bộ từ "${selectedDeckTitle}". Bạn có thể bấm "Ôn Luyện Tự Do Thêm" để ôn toàn bộ từ trong deck này hoặc chọn deck khác!`
                   : 'Hiện tại không có từ vựng nào đến lịch cần ôn tập. Bạn có thể bấm "Ôn Luyện Tự Do Thêm" để ôn lại toàn bộ hoặc chọn ôn theo chủ đề/deck!')
               : isFinal
               ? `Bạn đã làm chủ hoàn toàn các từ vựng trong lượt ôn tập này${reviewScope === 'topic' ? ` của chủ đề "${selectedTopicName}"` : reviewScope === 'deck' ? ` của bộ từ "${selectedDeckTitle}"` : ''}. Hãy tiếp tục duy trì thói quen học hàng ngày!`
@@ -1341,22 +1374,70 @@ function Review({
           <div className="batch-summary-box">
             <div>
               <small style={{ fontSize: '11px', display: 'block', fontWeight: 600, opacity: 0.8 }}>
-                {isEmptyQueue ? 'TỪ CẦN ÔN HÔM NAY' : 'TỪ ĐÃ HỌC ĐỢT NÀY'}
+                {isEmptyQueue ? 'TỪ CẦN ÔN HÔM NAY' : 'THUỘC TỐT ĐỢT NÀY'}
               </small>
               <strong style={{ fontSize: '18px' }}>
-                {isEmptyQueue ? '0 từ' : `${totalBatchUniqueCount} từ`}
+                {isEmptyQueue ? '0 từ' : `${Math.max(0, totalBatchUniqueCount - batchNeedsReviewCardIds.size)} / ${totalBatchUniqueCount} từ`}
               </strong>
             </div>
             <div className="batch-divider" />
             <div>
               <small style={{ fontSize: '11px', display: 'block', fontWeight: 600, opacity: 0.8 }}>
-                {isEmptyQueue ? 'TRẠNG THÁI' : 'TỔNG SỐ ĐỢT HỌC'}
+                {isEmptyQueue ? 'TRẠNG THÁI' : batchNeedsReviewCardIds.size > 0 ? 'CẦN ÔN LẠI SỚM' : 'TỔNG SỐ ĐỢT HỌC'}
               </small>
-              <strong style={{ fontSize: '18px', color: '#4f46e5' }} className="highlight-text">
-                {isEmptyQueue ? 'Hoàn thành 100%' : batches.length > 0 ? `${batchIndex + 1} / ${batches.length}` : '1 / 1'}
+              <strong
+                style={{ fontSize: '18px', color: !isEmptyQueue && batchNeedsReviewCardIds.size > 0 ? '#f59e0b' : '#4f46e5' }}
+                className="highlight-text"
+              >
+                {isEmptyQueue
+                  ? 'Hoàn thành 100%'
+                  : batchNeedsReviewCardIds.size > 0
+                  ? `${batchNeedsReviewCardIds.size} từ`
+                  : batches.length > 0
+                  ? `${batchIndex + 1} / ${batches.length}`
+                  : '1 / 1'}
               </strong>
             </div>
           </div>
+
+          {!isEmptyQueue && batchNeedsReviewCardIds.size > 0 && (() => {
+            const strugglingCards = currentBatchInitial.filter((c: any) => batchNeedsReviewCardIds.has(c.cardId))
+            if (strugglingCards.length === 0) return null
+            return (
+              <div
+                style={{
+                  width: '100%',
+                  textAlign: 'left',
+                  marginTop: '4px',
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  background: isDarkModeActive() ? 'rgba(245, 158, 11, 0.1)' : '#fffbeb',
+                  border: isDarkModeActive() ? '1px solid rgba(245, 158, 11, 0.28)' : '1px solid #fde68a',
+                }}
+              >
+                <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#d97706', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                  📌 Từ cần lưu ý (sẽ ôn lại vào ngày mai)
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {strugglingCards.map((c: any) => (
+                    <div
+                      key={c.cardId}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'baseline',
+                        gap: '12px',
+                        fontSize: '13px',
+                      }}
+                    >
+                      <strong style={{ color: isDarkModeActive() ? '#fde68a' : '#92400e' }}>{c.term}</strong>
+                      <span style={{ color: isDarkModeActive() ? '#cbd5e1' : '#64748b', textAlign: 'right' }}>{c.vietnameseDefinition}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )
+          })()}
 
           <div style={{ display: 'flex', gap: '10px', marginTop: '12px', width: '100%', justifyContent: 'center', flexWrap: 'wrap' }}>
             {reviewScope === 'topic' && (

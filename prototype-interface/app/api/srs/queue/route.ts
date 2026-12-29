@@ -9,6 +9,12 @@ import { ALL_TAXONOMY_TOPICS } from '@/lib/db/initial_topics'
 
 export const dynamic = 'force-dynamic'
 
+function isCardDue(dueDate: unknown, nowMs: number): boolean {
+  if (!dueDate) return false
+  const ms = dueDate instanceof Date ? dueDate.getTime() : new Date(String(dueDate)).getTime()
+  return !Number.isNaN(ms) && ms <= nowMs
+}
+
 export async function GET(request: Request) {
   let activeDb = db
   try {
@@ -21,7 +27,9 @@ export async function GET(request: Request) {
     const topicId = searchParams.get('topicId')
     const deckId = searchParams.get('deckId')
 
-    const nowIso = new Date().toISOString()
+    const nowDate = new Date()
+    const nowIso = nowDate.toISOString()
+    const nowMs = nowDate.getTime()
 
     const fullSelectFields = {
       cardId: cards.id,
@@ -120,10 +128,10 @@ export async function GET(request: Request) {
           .limit(1000)
       }
 
-      // Sort cards: due cards first, then other cards in topic
-      const dueCardsInTopic = topicCards.filter((c: any) => c.dueDate && c.dueDate <= nowIso)
-      const otherCardsInTopic = topicCards.filter((c: any) => !c.dueDate || c.dueDate > nowIso)
-      const sortedTopicCards = [...dueCardsInTopic, ...otherCardsInTopic]
+      // Sort cards: due cards first, then other cards (only include non-due cards when all=true)
+      const dueCardsInTopic = topicCards.filter((c: any) => isCardDue(c.dueDate, nowMs))
+      const otherCardsInTopic = topicCards.filter((c: any) => !isCardDue(c.dueDate, nowMs))
+      const sortedTopicCards = includeAll ? [...dueCardsInTopic, ...otherCardsInTopic] : dueCardsInTopic
 
       const formattedQueue = sortedTopicCards.map((item: any) => ({
         ...item,
@@ -173,10 +181,10 @@ export async function GET(request: Request) {
         } catch {}
       }
 
-      // Sort cards: due cards first, then other cards in deck
-      const dueCardsInDeck = deckCards.filter((c: any) => c.dueDate && c.dueDate <= nowIso)
-      const otherCardsInDeck = deckCards.filter((c: any) => !c.dueDate || c.dueDate > nowIso)
-      const sortedDeckCards = [...dueCardsInDeck, ...otherCardsInDeck]
+      // Sort cards: due cards first, then other cards (only include non-due cards when all=true)
+      const dueCardsInDeck = deckCards.filter((c: any) => isCardDue(c.dueDate, nowMs))
+      const otherCardsInDeck = deckCards.filter((c: any) => !isCardDue(c.dueDate, nowMs))
+      const sortedDeckCards = includeAll ? [...dueCardsInDeck, ...otherCardsInDeck] : dueCardsInDeck
 
       const formattedQueue = sortedDeckCards.map((item: any) => ({
         ...item,
@@ -226,8 +234,8 @@ export async function GET(request: Request) {
       } catch {}
     }
 
-    const dueCards = allUserCards.filter((c: any) => c.dueDate && c.dueDate <= nowIso)
-    const otherCards = allUserCards.filter((c: any) => !c.dueDate || c.dueDate > nowIso)
+    const dueCards = allUserCards.filter((c: any) => isCardDue(c.dueDate, nowMs))
+    const otherCards = allUserCards.filter((c: any) => !isCardDue(c.dueDate, nowMs))
 
     // Sort: due cards first, then other cards (only include non-due cards when explicitly requested via all=true)
     const targetCards = includeAll ? [...dueCards, ...otherCards] : dueCards

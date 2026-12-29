@@ -126,7 +126,7 @@ export async function GET(request: Request) {
             srsMap[s.cardId] = { interval: s.interval, dueDate: s.dueDate }
           })
 
-          const todayIso = new Date().toISOString().split('T')[0]
+          const nowMs = Date.now()
 
           userCardTopics.forEach((ct: any) => {
             const srs = srsMap[ct.cardId]
@@ -134,7 +134,8 @@ export async function GET(request: Request) {
               if (srs.interval >= 21) {
                 topicMatureCountMap[ct.topicId] = (topicMatureCountMap[ct.topicId] || 0) + 1
               }
-              if (srs.dueDate <= todayIso) {
+              const dueMs = srs.dueDate ? new Date(String(srs.dueDate)).getTime() : NaN
+              if (!Number.isNaN(dueMs) && dueMs <= nowMs) {
                 topicDueCountMap[ct.topicId] = (topicDueCountMap[ct.topicId] || 0) + 1
               }
             }
