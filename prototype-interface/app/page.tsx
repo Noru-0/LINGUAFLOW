@@ -570,8 +570,8 @@ function Review({
   onClearDeckFilter?: () => void
 }) {
   const BATCH_SIZE = 12
-  const MAX_RETRIES_PER_CARD = 2
-  const SESSION_STORAGE_KEY = 'linguaflow_review_session_progress_v3'
+  const MAX_RETRIES_PER_CARD = 1
+  const SESSION_STORAGE_KEY = 'linguaflow_review_session_progress_v4'
 
   // Scope state: 'all' (Tất cả SRS) | 'topic' (Theo chủ đề) | 'deck' (Theo từng deck)
   const [reviewScope, setReviewScope] = useState<'all' | 'topic' | 'deck'>(
@@ -939,7 +939,8 @@ function Review({
       })
 
       const prevRetries = cardRetryCounts[cardId] || 0
-      if (prevRetries < MAX_RETRIES_PER_CARD) {
+      const hasCardsAhead = currentIndex + 1 < activeBatchQueue.length
+      if (prevRetries < MAX_RETRIES_PER_CARD && hasCardsAhead) {
         setCardRetryCounts((prev) => ({ ...prev, [cardId]: prevRetries + 1 }))
         setActiveBatchQueue((prevQueue) => {
           const insertOffset = Math.min(prevQueue.length, currentIndex + 4)
@@ -949,7 +950,7 @@ function Review({
         })
         return true
       } else {
-        // Reached max retries for this batch: let the user move on (SRS already scheduled it for tomorrow)
+        // Reached max 1 retry (or no other cards left to interleave): move on cleanly (SRS scheduled for tomorrow)
         setBatchCompletedCardIds((prev) => {
           const next = new Set(prev)
           next.add(cardId)
